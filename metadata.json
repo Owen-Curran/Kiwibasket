@@ -1,0 +1,6 @@
+{
+  "name": "KiwiBasket",
+  "description": "New Zealand grocery price comparison and basket optimizer with piece-vs-weight normalization and cached AI weight estimation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

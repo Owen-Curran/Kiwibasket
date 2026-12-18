@@ -1,0 +1,142 @@
+name: Build & Publish KiwiBasket APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: |
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.example.data.remote.*" \
+            --tests "com.example.domain.normalization.*" \
+            --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.ExampleRobolectricTest"
+
+      - name: Build KiwiBasket APK
+        id: build_apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          mkdir -p dist
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Building signed release APK..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${RUNNER_TEMP}/my-upload-key.jks"
+            export KEYSTORE_PATH="${RUNNER_TEMP}/my-upload-key.jks"
+            export KEY_ALIAS="${KEY_ALIAS:-upload}"
+            ./gradlew :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk dist/KiwiBasket.apk
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "Signing secrets not configured; building debug APK fallback..."
+            ./gradlew :app:assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk dist/KiwiBasket.apk
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/my-upload-key.jks"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KiwiBasket-apk
+          path: dist/KiwiBasket.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_VARIANT: ${{ steps.build_apk.outputs.variant }}
+        run: |
+          APK_SHA256=$(sha256sum dist/KiwiBasket.apk | awk '{print $1}')
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/latest/download/KiwiBasket.apk"
+
+          if [ "$APK_VARIANT" = "release" ]; then
+            VARIANT_LABEL="Signed Release APK"
+            VARIANT_NOTE="Signed with the configured release upload keystore."
+          else
+            VARIANT_LABEL="Debug APK"
+            VARIANT_NOTE="Built with debug signing because KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD repository secrets are not all set yet."
+          fi
+
+          printf '%s\n' \
+            "## KiwiBasket Android APK" \
+            "" \
+            "- **Direct download (Chrome / Android):** [$DOWNLOAD_URL]($DOWNLOAD_URL)" \
+            "- **Build variant:** $VARIANT_LABEL" \
+            "- **Commit:** \`${{ github.sha }}\`" \
+            "- **SHA-256:** \`$APK_SHA256\`" \
+            "" \
+            "$VARIANT_NOTE" > dist/release-notes.md
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" dist/KiwiBasket.apk --clobber
+              gh release edit "$TAG" \
+                --title "KiwiBasket $TAG" \
+                --notes-file dist/release-notes.md
+            else
+              gh release create "$TAG" dist/KiwiBasket.apk \
+                --title "KiwiBasket $TAG" \
+                --notes-file dist/release-notes.md
+            fi
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${{ github.sha }}"
+          git push -f origin latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/KiwiBasket.apk --clobber
+            gh release edit latest \
+              --title "KiwiBasket Latest" \
+              --notes-file dist/release-notes.md \
+              --latest
+          else
+            gh release create latest dist/KiwiBasket.apk \
+              --title "KiwiBasket Latest" \
+              --notes-file dist/release-notes.md \
+              --latest
+          fi

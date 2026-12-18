@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-kiwibask-dc5b74f2-5687-4dd7-b17f-5a4ae580a2ff</string>
+    <string name="recaptcha_site_key" translatable="false">6LfLPSIuAAAAAD4zoesiwfnM4xk8IKrCI9p02kw-</string>
+</resources>
