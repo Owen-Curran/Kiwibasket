@@ -333,7 +333,7 @@ fun CompareScreen(
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                     Text(
-                                        text = "${state.cacheHits} cached • ${state.aiCallsMade} AI est.",
+                                        text = "${state.cacheHits} cached • ${state.estimatedCount} estimated",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -490,7 +490,7 @@ private fun CompareIdleContent(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "1. If a piece or pack prints its weight (e.g. \"6 x 125g\" or \"400g\"), KiwiBasket calculates the exact $/kg.\n2. If no weight is given (e.g. \"$2.49 ea\"), Gemini estimates the NZ weight range once and caches it for future searches.\n3. Tap any estimated item to adjust the gram range yourself.",
+                        text = "1. If a piece or pack prints its weight (e.g. \"6 x 125g\" or \"400g\"), KiwiBasket calculates the exact $/kg.\n2. If no weight is given (e.g. \"$2.49 ea\"), KiwiBasket estimates a typical NZ weight range locally and caches it for future searches.\n3. Tap any estimated item to adjust the gram range yourself.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

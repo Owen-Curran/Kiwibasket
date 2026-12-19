@@ -103,7 +103,7 @@ fun BasketScreen(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = "Piece vs. weight totals synced to cloud",
+                        text = "Single-store vs. split-shop totals saved locally",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

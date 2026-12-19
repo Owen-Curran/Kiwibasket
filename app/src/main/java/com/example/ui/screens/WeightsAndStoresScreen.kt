@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Cached
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Store
@@ -65,8 +64,6 @@ import com.example.ui.viewmodel.WeightsAndStoresViewModel
 @Composable
 fun WeightsAndStoresScreen(
     viewModel: WeightsAndStoresViewModel,
-    userEmail: String?,
-    onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val profile by viewModel.profile.collectAsStateWithLifecycle()
@@ -105,38 +102,21 @@ fun WeightsAndStoresScreen(
                     shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = profile?.displayName?.ifBlank { "Kiwi Shopper" } ?: "Kiwi Shopper",
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Text(
-                                text = userEmail ?: "Google Account synced",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onSignOutClick,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Logout,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(" Sign out")
-                        }
+                        Text(
+                            text = "KiwiBasket Preferences",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = "Saved locally on this device",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -224,12 +204,12 @@ fun WeightsAndStoresScreen(
                 ) {
                     Icon(Icons.Outlined.Cached, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "Cached AI Weight Library (${savedEstimates.size})",
+                        text = "Saved Weight Library (${savedEstimates.size})",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
                 Text(
-                    text = "Reused automatically to save Gemini quota unless a product's name or unit changes.",
+                    text = "Reused automatically for piece-priced items unless a product's name or unit changes. Tap the tune icon to adjust any weight.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -270,7 +250,7 @@ fun WeightsAndStoresScreen(
                                 Text(est.productTitle, style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     text = "${est.minGrams.toInt()}g – ${est.maxGrams.toInt()}g (mid ${est.typicalGrams.toInt()}g) • ${
-                                        if (est.source == WeightSource.USER_OVERRIDE) "User Override" else "AI Cached"
+                                        if (est.source == WeightSource.USER_OVERRIDE) "User Override" else "Estimated"
                                     }",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary

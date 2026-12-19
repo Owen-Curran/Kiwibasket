@@ -3,8 +3,9 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.remote.BasketItemDto
-import com.example.data.remote.ShoppingBasketDto
+import com.example.data.local.BasketItemDto
+import com.example.data.local.BasketOfferMapDto
+import com.example.data.local.ShoppingBasketDto
 import com.example.data.repository.BasketRepository
 import com.example.data.repository.WeightEstimateRepository
 import com.example.domain.model.CalculationMode
@@ -19,7 +20,6 @@ import com.example.domain.normalization.WeightNormalizationEngine
 import com.example.domain.optimizer.BasketLineOptimizationInput
 import com.example.domain.optimizer.BasketOptimizationReport
 import com.example.domain.optimizer.BasketOptimizerEngine
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,7 +46,6 @@ sealed interface BasketUiState {
 }
 
 class BasketViewModel(
-    private val currentUserId: String,
     private val basketRepository: BasketRepository,
     private val weightEstimateRepository: WeightEstimateRepository
 ) : ViewModel() {
@@ -56,7 +55,7 @@ class BasketViewModel(
     val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val basketsFlow = basketRepository.observeBaskets(currentUserId)
+    private val basketsFlow = basketRepository.observeBaskets()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activeItemsFlow = combine(basketsFlow, _selectedBasketId) { baskets, chosenId ->
@@ -67,12 +66,12 @@ class BasketViewModel(
         if (effectiveId == null) {
             flowOf(Triple(baskets, null, emptyList<BasketItemDto>()))
         } else {
-            basketRepository.observeBasketItems(currentUserId, effectiveId)
+            basketRepository.observeBasketItems(effectiveId)
                 .map { items -> Triple(baskets, effectiveId, items) }
         }
     }
 
-    private val savedEstimatesFlow = weightEstimateRepository.observeSavedEstimates(currentUserId)
+    private val savedEstimatesFlow = weightEstimateRepository.observeSavedEstimates()
         .catch { emit(emptyList()) }
 
     val uiState: StateFlow<BasketUiState> = combine(activeItemsFlow, savedEstimatesFlow) { triple, estimates ->
@@ -87,13 +86,9 @@ class BasketViewModel(
             report = report
         ) as BasketUiState
     }.catch { error ->
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val rootError = firestoreError ?: error
-        Log.w(TAG, "Error observing baskets", rootError)
-        emit(BasketUiState.Error(rootError.message ?: "Failed to load baskets"))
+        if (error is CancellationException) throw error
+        Log.w(TAG, "Error observing baskets", error)
+        emit(BasketUiState.Error(error.message ?: "Failed to load baskets"))
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -144,7 +139,7 @@ class BasketViewModel(
 
     private fun buildSavedNormalized(
         product: StoreProduct,
-        offer: com.example.data.remote.BasketOfferMapDto
+        offer: BasketOfferMapDto
     ): NormalizedPriceResult {
         val calcMode = runCatching { CalculationMode.valueOf(offer.calculationMode) }
             .getOrDefault(CalculationMode.EXACT_WEIGHT)
@@ -169,7 +164,7 @@ class BasketViewModel(
     fun createBasket(name: String) {
         viewModelScope.launch {
             try {
-                val id = basketRepository.createBasket(currentUserId, name)
+                val id = basketRepository.createBasket(name)
                 _selectedBasketId.value = id
             } catch (e: CancellationException) {
                 throw e
@@ -182,7 +177,7 @@ class BasketViewModel(
     fun deleteBasket(basketId: String) {
         viewModelScope.launch {
             try {
-                basketRepository.deleteBasket(currentUserId, basketId)
+                basketRepository.deleteBasket(basketId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -200,7 +195,6 @@ class BasketViewModel(
         viewModelScope.launch {
             try {
                 basketRepository.updateBasketItemQuantity(
-                    userId = currentUserId,
                     basketId = basketId,
                     itemId = itemId,
                     targetMode = targetMode,
@@ -217,7 +211,7 @@ class BasketViewModel(
     fun toggleItemChecked(basketId: String, itemId: String, checked: Boolean) {
         viewModelScope.launch {
             try {
-                basketRepository.toggleBasketItemChecked(currentUserId, basketId, itemId, checked)
+                basketRepository.toggleBasketItemChecked(basketId, itemId, checked)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -229,7 +223,7 @@ class BasketViewModel(
     fun deleteItem(basketId: String, itemId: String) {
         viewModelScope.launch {
             try {
-                basketRepository.deleteBasketItem(currentUserId, basketId, itemId)
+                basketRepository.deleteBasketItem(basketId, itemId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

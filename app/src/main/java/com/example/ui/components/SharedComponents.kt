@@ -115,7 +115,7 @@ fun CalculationBadge(
         CalculationMode.AI_ESTIMATED_RANGE -> Quad(
             if (dark) AmberEstimateDarkBg else AmberEstimateBg,
             if (dark) AmberEstimateDarkText else Color(0xFF92400E),
-            if (servedFromCache) "Cached AI range" else "AI estimated range",
+            if (servedFromCache) "Cached range" else "Estimated range",
             if (servedFromCache) Icons.Outlined.Cached else Icons.Outlined.AutoAwesome
         )
         CalculationMode.USER_OVERRIDDEN -> Quad(
@@ -479,7 +479,7 @@ fun LogManualPriceDialog(
                     OutlinedTextField(
                         value = listedGramsText,
                         onValueChange = { listedGramsText = it },
-                        label = { Text("Printed weight in grams (leave blank for AI estimate)") },
+                        label = { Text("Printed weight in grams (leave blank to auto-estimate)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()

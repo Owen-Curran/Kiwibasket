@@ -1,60 +1,26 @@
 package com.example.data.repository
 
-import com.example.data.remote.ManualPriceDto
+import com.example.data.local.ManualPriceDao
+import com.example.data.local.ManualPriceDto
+import com.example.data.local.ManualPriceEntity
 import com.example.domain.model.PriceUnitType
 import com.example.domain.model.StoreChain
 import com.example.domain.model.StoreProduct
-import com.example.firebase.OperationType
-import com.example.firebase.handleFirestoreError
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.snapshots
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
-class ManualPriceRepository(private val db: FirebaseFirestore) {
+class ManualPriceRepository(private val dao: ManualPriceDao) {
 
-    fun observeManualPrices(userId: String): Flow<List<ManualPriceDto>> {
-        val colRef = db.collection("users").document(userId).collection("manualPrices")
-        return colRef.snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(
-                    ManualPriceDto::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                handleFirestoreError(firestoreError ?: error, OperationType.LIST, colRef.path)
-                throw error
-            }
+    fun observeManualPrices(): Flow<List<ManualPriceDto>> {
+        return dao.observeAll().map { list -> list.map { it.toDto() } }
     }
 
-    suspend fun getManualPricesOnce(userId: String): List<ManualPriceDto> {
-        val colRef = db.collection("users").document(userId).collection("manualPrices")
-        return try {
-            colRef.get().await().toObjects(
-                ManualPriceDto::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, colRef.path)
-            emptyList()
-        }
+    suspend fun getManualPricesOnce(): List<ManualPriceDto> {
+        return dao.getAllOnce().map { it.toDto() }
     }
 
     suspend fun addManualPrice(
-        userId: String,
         chain: StoreChain,
         storeBranch: String,
         productName: String,
@@ -63,41 +29,26 @@ class ManualPriceRepository(private val db: FirebaseFirestore) {
         listedGrams: Double,
         sizeLabel: String
     ): String {
-        val docRef = db.collection("users").document(userId)
-            .collection("manualPrices").document()
-        val payload = mapOf(
-            "chain" to chain.name,
-            "storeBranch" to storeBranch.trim().ifBlank { chain.defaultBranch }.take(120),
-            "productName" to productName.trim().take(160),
-            "price" to price.coerceIn(0.01, 5000.0),
-            "unitType" to unitType.name,
-            "listedGrams" to listedGrams.coerceIn(0.0, 100000.0),
-            "sizeLabel" to sizeLabel.trim().take(60),
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val entity = ManualPriceEntity(
+            id = id,
+            chain = chain.name,
+            storeBranch = storeBranch.trim().ifBlank { chain.defaultBranch }.take(120),
+            productName = productName.trim().take(160),
+            price = price.coerceIn(0.01, 5000.0),
+            unitType = unitType.name,
+            listedGrams = listedGrams.coerceIn(0.0, 100000.0),
+            sizeLabel = sizeLabel.trim().take(60),
+            createdAtMillis = now,
+            updatedAtMillis = now
         )
-        try {
-            docRef.set(payload).await()
-            return docRef.id
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            throw e
-        }
+        dao.upsert(entity)
+        return id
     }
 
-    suspend fun deleteManualPrice(userId: String, priceId: String) {
-        val docRef = db.collection("users").document(userId)
-            .collection("manualPrices").document(priceId)
-        try {
-            docRef.delete().await()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            throw e
-        }
+    suspend fun deleteManualPrice(priceId: String) {
+        dao.deleteById(priceId)
     }
 
     fun toStoreProduct(dto: ManualPriceDto): StoreProduct {

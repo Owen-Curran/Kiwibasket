@@ -29,10 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -41,21 +38,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.local.WeightCacheDatabase
+import com.example.data.local.KiwiBasketDatabase
 import com.example.data.remote.NzGroceryNetworkClient
 import com.example.data.repository.BasketRepository
 import com.example.data.repository.ManualPriceRepository
 import com.example.data.repository.UserProfileRepository
 import com.example.data.repository.WeightEstimateRepository
-import com.example.firebase.configureAppCheck
-import com.example.ui.auth.AuthScreen
-import com.example.ui.auth.signOutUser
 import com.example.ui.screens.BasketScreen
 import com.example.ui.screens.CompareScreen
 import com.example.ui.screens.WeightsAndStoresScreen
@@ -63,21 +55,10 @@ import com.example.ui.theme.KiwiBasketTheme
 import com.example.ui.viewmodel.BasketViewModel
 import com.example.ui.viewmodel.CompareViewModel
 import com.example.ui.viewmodel.WeightsAndStoresViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Mandatory Step 1: Configure Firebase App Check with launch intent before any UI or Firebase calls
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {
@@ -104,105 +85,65 @@ private enum class AppTab(
     WEIGHTS_AND_STORES("weights_and_stores", R.string.nav_weights, Icons.Filled.Tune, Icons.Outlined.Tune)
 }
 
-internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
-    val listener = FirebaseAuth.AuthStateListener { auth ->
-        trySend(auth.currentUser)
-    }
-    addAuthStateListener(listener)
-    awaitClose { removeAuthStateListener(listener) }
+@Composable
+fun KiwiBasketAppRoot() {
+    MainFeatureShell()
 }
 
 @Composable
-fun KiwiBasketAppRoot(auth: FirebaseAuth = Firebase.auth) {
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    val user = currentUser
-
-    if (user == null) {
-        AuthScreen(onAuthSuccess = {})
-    } else {
-        key(user.uid) {
-            MainFeatureShell(
-                currentUserId = user.uid,
-                userDisplayName = user.displayName ?: "Kiwi Shopper",
-                userEmail = user.email
-            )
-        }
-    }
-}
-
-@Composable
-private fun MainFeatureShell(
-    currentUserId: String,
-    userDisplayName: String,
-    userEmail: String?
-) {
+private fun MainFeatureShell() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     var selectedTabName by rememberSaveable { mutableStateOf(AppTab.COMPARE.name) }
     val selectedTab = runCatching { AppTab.valueOf(selectedTabName) }.getOrDefault(AppTab.COMPARE)
 
     val compareViewModel: CompareViewModel = viewModel(
-        key = "compare_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val dbId = app.getString(R.string.firestore_database_id)
-                val firestore = FirebaseFirestore.getInstance(dbId)
-                val localDao = WeightCacheDatabase.getInstance(app).weightEstimateDao()
+                val db = KiwiBasketDatabase.getInstance(app)
                 CompareViewModel(
-                    currentUserId = currentUserId,
                     networkClient = NzGroceryNetworkClient.getInstance(app),
-                    weightEstimateRepository = WeightEstimateRepository(firestore, localDao),
-                    basketRepository = BasketRepository(firestore),
-                    manualPriceRepository = ManualPriceRepository(firestore),
-                    userProfileRepository = UserProfileRepository(firestore)
+                    weightEstimateRepository = WeightEstimateRepository(db.weightEstimateDao()),
+                    basketRepository = BasketRepository(db.basketDao()),
+                    manualPriceRepository = ManualPriceRepository(db.manualPriceDao()),
+                    userProfileRepository = UserProfileRepository(db.userProfileDao())
                 )
             }
         }
     )
 
     val basketViewModel: BasketViewModel = viewModel(
-        key = "basket_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val dbId = app.getString(R.string.firestore_database_id)
-                val firestore = FirebaseFirestore.getInstance(dbId)
-                val localDao = WeightCacheDatabase.getInstance(app).weightEstimateDao()
+                val db = KiwiBasketDatabase.getInstance(app)
                 BasketViewModel(
-                    currentUserId = currentUserId,
-                    basketRepository = BasketRepository(firestore),
-                    weightEstimateRepository = WeightEstimateRepository(firestore, localDao)
+                    basketRepository = BasketRepository(db.basketDao()),
+                    weightEstimateRepository = WeightEstimateRepository(db.weightEstimateDao())
                 )
             }
         }
     )
 
     val weightsAndStoresViewModel: WeightsAndStoresViewModel = viewModel(
-        key = "weights_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val dbId = app.getString(R.string.firestore_database_id)
-                val firestore = FirebaseFirestore.getInstance(dbId)
-                val localDao = WeightCacheDatabase.getInstance(app).weightEstimateDao()
+                val db = KiwiBasketDatabase.getInstance(app)
                 WeightsAndStoresViewModel(
-                    currentUserId = currentUserId,
-                    userProfileRepository = UserProfileRepository(firestore),
-                    weightEstimateRepository = WeightEstimateRepository(firestore, localDao),
-                    manualPriceRepository = ManualPriceRepository(firestore),
+                    userProfileRepository = UserProfileRepository(db.userProfileDao()),
+                    weightEstimateRepository = WeightEstimateRepository(db.weightEstimateDao()),
+                    manualPriceRepository = ManualPriceRepository(db.manualPriceDao()),
                     networkClient = NzGroceryNetworkClient.getInstance(app)
                 )
             }
         }
     )
 
-    LaunchedEffect(currentUserId) {
-        val dbId = context.applicationContext.getString(R.string.firestore_database_id)
-        val firestore = FirebaseFirestore.getInstance(dbId)
+    LaunchedEffect(Unit) {
+        val db = KiwiBasketDatabase.getInstance(context)
         runCatching {
-            UserProfileRepository(firestore).ensureProfileInitialized(currentUserId, userDisplayName)
+            UserProfileRepository(db.userProfileDao()).ensureProfileInitialized()
         }
     }
 
@@ -269,13 +210,6 @@ private fun MainFeatureShell(
                     )
                     AppTab.WEIGHTS_AND_STORES -> WeightsAndStoresScreen(
                         viewModel = weightsAndStoresViewModel,
-                        userEmail = userEmail,
-                        onSignOutClick = {
-                            signOutUser(
-                                credentialManager = credentialManager,
-                                scope = scope
-                            )
-                        },
                         modifier = Modifier.weight(1f)
                     )
                 }

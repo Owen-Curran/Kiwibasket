@@ -2,9 +2,9 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.remote.ManualPriceDto
+import com.example.data.local.ManualPriceDto
+import com.example.data.local.UserProfileDto
 import com.example.data.remote.NzGroceryNetworkClient
-import com.example.data.remote.UserProfileDto
 import com.example.data.repository.ManualPriceRepository
 import com.example.data.repository.UserProfileRepository
 import com.example.data.repository.WeightEstimateRepository
@@ -22,14 +22,13 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class WeightsAndStoresViewModel(
-    private val currentUserId: String,
     private val userProfileRepository: UserProfileRepository,
     private val weightEstimateRepository: WeightEstimateRepository,
     private val manualPriceRepository: ManualPriceRepository,
     private val networkClient: NzGroceryNetworkClient
 ) : ViewModel() {
 
-    val profile: StateFlow<UserProfileDto?> = userProfileRepository.observeProfile(currentUserId)
+    val profile: StateFlow<UserProfileDto?> = userProfileRepository.observeProfile()
         .catch { emit(null) }
         .stateIn(
             scope = viewModelScope,
@@ -37,7 +36,7 @@ class WeightsAndStoresViewModel(
             initialValue = null
         )
 
-    val savedEstimates: StateFlow<List<WeightEstimate>> = weightEstimateRepository.observeSavedEstimates(currentUserId)
+    val savedEstimates: StateFlow<List<WeightEstimate>> = weightEstimateRepository.observeSavedEstimates()
         .catch { emit(emptyList()) }
         .stateIn(
             scope = viewModelScope,
@@ -45,7 +44,7 @@ class WeightsAndStoresViewModel(
             initialValue = emptyList()
         )
 
-    val manualPrices: StateFlow<List<ManualPriceDto>> = manualPriceRepository.observeManualPrices(currentUserId)
+    val manualPrices: StateFlow<List<ManualPriceDto>> = manualPriceRepository.observeManualPrices()
         .catch { emit(emptyList()) }
         .stateIn(
             scope = viewModelScope,
@@ -68,7 +67,7 @@ class WeightsAndStoresViewModel(
     fun selectStoreBranch(chain: StoreChain, branchName: String) {
         viewModelScope.launch {
             try {
-                userProfileRepository.updateStorePreference(currentUserId, chain, branchName)
+                userProfileRepository.updateStorePreference(chain, branchName)
                 _feedback.value = "Preferred ${chain.displayName} set to $branchName"
             } catch (e: CancellationException) {
                 throw e
@@ -81,7 +80,7 @@ class WeightsAndStoresViewModel(
     fun setDefaultUnit(unit: DisplayUnit) {
         viewModelScope.launch {
             try {
-                userProfileRepository.updateDefaultUnit(currentUserId, unit)
+                userProfileRepository.updateDefaultUnit(unit)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -99,7 +98,6 @@ class WeightsAndStoresViewModel(
         viewModelScope.launch {
             try {
                 weightEstimateRepository.saveUserOverride(
-                    userId = currentUserId,
                     existingEstimate = estimate,
                     minGrams = minGrams,
                     typicalGrams = typicalGrams,
@@ -117,8 +115,8 @@ class WeightsAndStoresViewModel(
     fun deleteEstimate(fingerprint: String) {
         viewModelScope.launch {
             try {
-                weightEstimateRepository.deleteEstimate(currentUserId, fingerprint)
-                _feedback.value = "Cleared cached weight estimate (will re-estimate on next miss)"
+                weightEstimateRepository.deleteEstimate(fingerprint)
+                _feedback.value = "Cleared saved weight estimate"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -130,7 +128,7 @@ class WeightsAndStoresViewModel(
     fun deleteManualPrice(priceId: String) {
         viewModelScope.launch {
             try {
-                manualPriceRepository.deleteManualPrice(currentUserId, priceId)
+                manualPriceRepository.deleteManualPrice(priceId)
                 _feedback.value = "Removed shelf price entry"
             } catch (e: CancellationException) {
                 throw e

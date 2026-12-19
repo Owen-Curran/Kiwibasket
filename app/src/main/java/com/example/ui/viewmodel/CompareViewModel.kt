@@ -3,7 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.remote.BasketOfferMapDto
+import com.example.data.local.BasketOfferMapDto
 import com.example.data.remote.ChainFetchStatus
 import com.example.data.remote.NzGroceryNetworkClient
 import com.example.data.repository.BasketRepository
@@ -37,14 +37,13 @@ sealed interface CompareUiState {
         val groups: List<ComparisonGroup>,
         val chainStatuses: List<ChainFetchStatus>,
         val cacheHits: Int,
-        val aiCallsMade: Int,
+        val estimatedCount: Int,
         val rawProductCount: Int
     ) : CompareUiState
     data class Error(val message: String) : CompareUiState
 }
 
 class CompareViewModel(
-    private val currentUserId: String,
     private val networkClient: NzGroceryNetworkClient,
     private val weightEstimateRepository: WeightEstimateRepository,
     private val basketRepository: BasketRepository,
@@ -67,7 +66,7 @@ class CompareViewModel(
     private val _inspectingResult = MutableStateFlow<NormalizedPriceResult?>(null)
     val inspectingResult: StateFlow<NormalizedPriceResult?> = _inspectingResult.asStateFlow()
 
-    val displayUnit: StateFlow<DisplayUnit> = userProfileRepository.observeProfile(currentUserId)
+    val displayUnit: StateFlow<DisplayUnit> = userProfileRepository.observeProfile()
         .map { dto ->
             runCatching { DisplayUnit.valueOf(dto?.defaultUnit ?: "PER_KG") }
                 .getOrDefault(DisplayUnit.PER_KG)
@@ -85,7 +84,7 @@ class CompareViewModel(
 
     init {
         viewModelScope.launch {
-            userProfileRepository.observeProfile(currentUserId)
+            userProfileRepository.observeProfile()
                 .catch { /* logged in repository */ }
                 .collect { profile ->
                     if (profile != null) {
@@ -127,7 +126,7 @@ class CompareViewModel(
         val next = if (displayUnit.value == DisplayUnit.PER_KG) DisplayUnit.PER_100G else DisplayUnit.PER_KG
         viewModelScope.launch {
             try {
-                userProfileRepository.updateDefaultUnit(currentUserId, next)
+                userProfileRepository.updateDefaultUnit(next)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -148,7 +147,7 @@ class CompareViewModel(
             _statusMessage.value = null
             try {
                 val scrapeResult = networkClient.searchProducts(query, lastPreferredStores)
-                val manualMatches = manualPriceRepository.getManualPricesOnce(currentUserId)
+                val manualMatches = manualPriceRepository.getManualPricesOnce()
                     .map { manualPriceRepository.toStoreProduct(it) }
                     .filter { it.title.contains(query, ignoreCase = true) }
 
@@ -180,8 +179,8 @@ class CompareViewModel(
         val activeChains = _selectedChains.value
         val filtered = rawProducts.filter { it.chain in activeChains }
         var cacheHits = 0
-        var aiCallsMade = 0
-        var firstAiError: String? = null
+        var estimatedCount = 0
+        var firstEstimateError: String? = null
 
         val normalizedList = mutableListOf<NormalizedPriceResult>()
         for (product in filtered) {
@@ -192,26 +191,26 @@ class CompareViewModel(
                 WeightNormalizationEngine.normalize(product, null)?.let { normalizedList.add(it) }
             } else {
                 try {
-                    val estimate = weightEstimateRepository.getOrEstimateWeight(currentUserId, product)
-                    if (estimate.servedFromCache) cacheHits++ else aiCallsMade++
+                    val estimate = weightEstimateRepository.getOrEstimateWeight(product)
+                    if (estimate.servedFromCache) cacheHits++ else estimatedCount++
                     WeightNormalizationEngine.normalize(product, estimate)?.let { normalizedList.add(it) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Weight estimation failed for ${product.title}", e)
-                    if (firstAiError == null) {
-                        firstAiError = e.localizedMessage ?: "AI weight estimation failed."
+                    if (firstEstimateError == null) {
+                        firstEstimateError = e.localizedMessage ?: "Weight estimation failed."
                     }
                 }
             }
         }
 
-        if (firstAiError != null && normalizedList.isEmpty()) {
-            _uiState.value = CompareUiState.Error(firstAiError)
+        if (firstEstimateError != null && normalizedList.isEmpty()) {
+            _uiState.value = CompareUiState.Error(firstEstimateError)
             return
         }
-        if (firstAiError != null) {
-            _statusMessage.value = "Some piece-priced items could not be estimated: $firstAiError"
+        if (firstEstimateError != null) {
+            _statusMessage.value = "Some piece-priced items could not be estimated: $firstEstimateError"
         }
 
         val groups = groupNormalizedProducts(normalizedList)
@@ -220,7 +219,7 @@ class CompareViewModel(
             groups = groups,
             chainStatuses = statuses,
             cacheHits = cacheHits,
-            aiCallsMade = aiCallsMade,
+            estimatedCount = estimatedCount,
             rawProductCount = filtered.size
         )
     }
@@ -278,14 +277,13 @@ class CompareViewModel(
         viewModelScope.launch {
             try {
                 weightEstimateRepository.saveUserOverride(
-                    userId = currentUserId,
                     existingEstimate = currentEstimate,
                     minGrams = minGrams,
                     typicalGrams = typicalGrams,
                     maxGrams = maxGrams
                 )
                 _inspectingResult.value = null
-                _statusMessage.value = "Saved custom weight (${typicalGrams.toInt()}g) to cloud cache."
+                _statusMessage.value = "Saved custom weight (${typicalGrams.toInt()}g) locally."
                 if (lastRawProducts.isNotEmpty()) {
                     recomputeGroupsFromProducts(
                         query = _searchQuery.value,
@@ -313,7 +311,6 @@ class CompareViewModel(
         viewModelScope.launch {
             try {
                 manualPriceRepository.addManualPrice(
-                    userId = currentUserId,
                     chain = chain,
                     storeBranch = storeBranch,
                     productName = productName,
@@ -326,7 +323,7 @@ class CompareViewModel(
                 if (_searchQuery.value.isNotBlank()) {
                     search(_searchQuery.value)
                 } else {
-                    val manual = manualPriceRepository.getManualPricesOnce(currentUserId)
+                    val manual = manualPriceRepository.getManualPricesOnce()
                         .map { manualPriceRepository.toStoreProduct(it) }
                     lastRawProducts = manual
                     recomputeGroupsFromProducts(
@@ -350,11 +347,11 @@ class CompareViewModel(
     ) {
         viewModelScope.launch {
             try {
-                val baskets = basketRepository.observeBaskets(currentUserId).first()
+                val baskets = basketRepository.observeBaskets().first()
                 val basketId = if (baskets.isNotEmpty()) {
                     baskets.first().id
                 } else {
-                    basketRepository.createBasket(currentUserId, "Weekly Groceries")
+                    basketRepository.createBasket("Weekly Groceries")
                 }
 
                 val offerDtos = group.offerings.take(8).map { norm ->
@@ -378,7 +375,6 @@ class CompareViewModel(
                 }
 
                 basketRepository.addBasketItem(
-                    userId = currentUserId,
                     basketId = basketId,
                     queryName = group.displayTitle,
                     targetMode = targetMode,
