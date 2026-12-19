@@ -20,10 +20,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.util.zip.GZIPOutputStream
 
-class FreshChoiceR2DataSourceTest {
+class StoreCatalogR2DataSourceTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -44,7 +45,7 @@ class FreshChoiceR2DataSourceTest {
                 .protocol(Protocol.HTTP_1_1)
                 .code(code)
                 .message(if (code == 200) "OK" else "HTTP $code")
-                .body(bodyBytes.toResponseBody("application/json".toMediaType()))
+                .body(bytesOrEmpty(bodyBytes))
                 .build()
         }
         return OkHttpClient.Builder()
@@ -52,21 +53,27 @@ class FreshChoiceR2DataSourceTest {
             .build()
     }
 
+    private fun bytesOrEmpty(bodyBytes: ByteArray) =
+        bodyBytes.toResponseBody("application/json".toMediaType())
+
     private fun sampleIndexJson(
         updatedAt: String = "2026-12-18T21:55:03.371748Z",
         nelsonItemCount: Int = 8048
     ): String = """
         {
+          "chain": "freshchoice",
           "updatedAt": "$updatedAt",
           "storeCount": 2,
           "stores": {
             "nelsoncity": {
+              "chain": "freshchoice",
               "storeSlug": "nelsoncity",
               "branchName": "FreshChoice Nelson City",
               "updatedAt": "$updatedAt",
               "itemCount": $nelsonItemCount
             },
             "central-mall": {
+              "chain": "freshchoice",
               "storeSlug": "central-mall",
               "branchName": "FreshChoice Central Mall",
               "updatedAt": "$updatedAt",
@@ -82,6 +89,7 @@ class FreshChoiceR2DataSourceTest {
         avocadoPrice: Double = 2.49
     ): String = """
         {
+          "chain": "freshchoice",
           "storeSlug": "$slug",
           "updatedAt": "$updatedAt",
           "itemCount": 8,
@@ -167,12 +175,13 @@ class FreshChoiceR2DataSourceTest {
         val snapshotJson = sampleSnapshotJson()
         val gzippedClient = buildClient { url ->
             when {
-                url.endsWith("/stores/index.json") -> 200 to sampleIndexJson().toByteArray()
-                url.endsWith("/stores/nelsoncity.json.gz") -> 200 to gzip(snapshotJson)
+                url.endsWith("/stores/freshchoice/index.json") -> 200 to sampleIndexJson().toByteArray()
+                url.endsWith("/stores/freshchoice/nelsoncity.json.gz") -> 200 to gzip(snapshotJson)
                 else -> 404 to ByteArray(0)
             }
         }
-        val gzippedDs = FreshChoiceR2DataSource(
+        val gzippedDs = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = gzippedClient,
             baseUrl = "https://r2.example",
             logWarn = {}
@@ -189,12 +198,13 @@ class FreshChoiceR2DataSourceTest {
         // Plain UTF-8 JSON response (simulating OkHttp transparent gzip decompression)
         val plainClient = buildClient { url ->
             when {
-                url.endsWith("/stores/index.json") -> 200 to sampleIndexJson().toByteArray()
-                url.endsWith("/stores/nelsoncity.json.gz") -> 200 to snapshotJson.toByteArray()
+                url.endsWith("/stores/freshchoice/index.json") -> 200 to sampleIndexJson().toByteArray()
+                url.endsWith("/stores/freshchoice/nelsoncity.json.gz") -> 200 to snapshotJson.toByteArray()
                 else -> 404 to ByteArray(0)
             }
         }
-        val plainDs = FreshChoiceR2DataSource(
+        val plainDs = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = plainClient,
             baseUrl = "https://r2.example",
             logWarn = {}
@@ -203,6 +213,151 @@ class FreshChoiceR2DataSourceTest {
         assertNull(plainResult.error)
         assertEquals(1, plainResult.products.size)
         assertEquals("Avocado Hass", plainResult.products.first().title)
+    }
+
+    @Test
+    fun supportsPaknsaveAndNewWorldSchemasAndChainIsolatedDiskCache() = runTest {
+        val rootCache = tempFolder.newFolder("catalog_r2")
+        val pnsIndex = """
+            {
+              "chain": "paknsave",
+              "updatedAt": "2026-12-19T08:22:51.095157Z",
+              "storeCount": 1,
+              "stores": {
+                "albany": {
+                  "chain": "paknsave",
+                  "storeSlug": "albany",
+                  "branchName": "PAK'nSAVE Albany",
+                  "updatedAt": "2026-12-19T08:05:55.400653Z",
+                  "itemCount": 13357
+                }
+              }
+            }
+        """.trimIndent()
+        val pnsSnapshot = """
+            {
+              "chain": "paknsave",
+              "storeSlug": "albany",
+              "updatedAt": "2026-12-19T08:05:55.400653Z",
+              "itemCount": 2,
+              "items": [
+                {
+                  "id": "albany_5028110-EA-000",
+                  "title": "Avocado ea",
+                  "price": 1.49,
+                  "unitText": "each",
+                  "unitPriceText": "${'$'}1.49/ea",
+                  "searchTokens": ["avocado", "ea"]
+                },
+                {
+                  "id": "albany_cheese",
+                  "title": "Mainland Cheese Block",
+                  "price": 9.98,
+                  "unitText": "each",
+                  "unitPriceText": "${'$'}19.96/1kg",
+                  "searchTokens": ["mainland", "cheese", "block"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val nwIndex = """
+            {
+              "chain": "newworld",
+              "updatedAt": "2026-12-19T07:11:58.406101Z",
+              "storeCount": 1,
+              "stores": {
+                "albany": {
+                  "chain": "newworld",
+                  "storeSlug": "albany",
+                  "branchName": "New World Albany",
+                  "updatedAt": "2026-12-19T06:26:01.194628Z",
+                  "itemCount": 15140
+                }
+              }
+            }
+        """.trimIndent()
+        val nwSnapshot = """
+            {
+              "chain": "newworld",
+              "storeSlug": "albany",
+              "updatedAt": "2026-12-19T06:26:01.194628Z",
+              "itemCount": 1,
+              "items": [
+                {
+                  "id": "albany_5028110-EA-000",
+                  "title": "Avocado ea",
+                  "price": 1.79,
+                  "unitText": "each",
+                  "unitPriceText": "",
+                  "searchTokens": ["avocado", "ea"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val client = buildClient { url ->
+            when {
+                url.endsWith("/stores/paknsave/index.json") -> 200 to pnsIndex.toByteArray()
+                url.endsWith("/stores/paknsave/albany.json.gz") -> 200 to gzip(pnsSnapshot)
+                url.endsWith("/stores/newworld/index.json") -> 200 to nwIndex.toByteArray()
+                url.endsWith("/stores/newworld/albany.json.gz") -> 200 to gzip(nwSnapshot)
+                else -> 404 to ByteArray(0)
+            }
+        }
+
+        val pnsDs = StoreCatalogR2DataSource(
+            chain = StoreChain.PAKN_SAVE,
+            client = client,
+            baseUrl = "https://r2.example",
+            cacheDir = File(rootCache, "paknsave"),
+            logWarn = {}
+        )
+        val nwDs = StoreCatalogR2DataSource(
+            chain = StoreChain.NEW_WORLD,
+            client = client,
+            baseUrl = "https://r2.example",
+            cacheDir = File(rootCache, "newworld"),
+            logWarn = {}
+        )
+
+        val pnsAvo = pnsDs.searchProducts("avocado", "PAK'nSAVE Albany")
+        assertNull(pnsAvo.error)
+        assertTrue(pnsAvo.exactBranchMatched)
+        assertEquals(1.49, pnsAvo.products.single().rawPrice, 0.001)
+        assertEquals(StoreChain.PAKN_SAVE, pnsAvo.products.single().chain)
+        assertEquals("PAK'nSAVE R2 (2026-12-19)", pnsAvo.products.single().observedAtText)
+        assertTrue(pnsAvo.products.single().id.startsWith("pns_"))
+
+        val pnsCheese = pnsDs.searchProducts("cheese", "PAK'nSAVE Albany").products.single()
+        assertEquals(500.0, pnsCheese.parsedGramsFromLabel!!, 0.01)
+
+        val nwAvo = nwDs.searchProducts("avocado", "New World Albany")
+        assertNull(nwAvo.error)
+        assertTrue(nwAvo.exactBranchMatched)
+        assertEquals(1.79, nwAvo.products.single().rawPrice, 0.001)
+        assertEquals(StoreChain.NEW_WORLD, nwAvo.products.single().chain)
+        assertEquals("New World R2 (2026-12-19)", nwAvo.products.single().observedAtText)
+        assertTrue(nwAvo.products.single().id.startsWith("nw_"))
+
+        // Re-check disk cache isolation: PAK'nSAVE price remains 1.49 and New World remains 1.79 on fresh instances
+        val offlineClient = buildClient { _ -> 503 to ByteArray(0) }
+        val pnsCached = StoreCatalogR2DataSource(
+            chain = StoreChain.PAKN_SAVE,
+            client = offlineClient,
+            baseUrl = "https://r2.example",
+            cacheDir = File(rootCache, "paknsave"),
+            logWarn = {}
+        )
+        val nwCached = StoreCatalogR2DataSource(
+            chain = StoreChain.NEW_WORLD,
+            client = offlineClient,
+            baseUrl = "https://r2.example",
+            cacheDir = File(rootCache, "newworld"),
+            logWarn = {}
+        )
+        assertEquals(1.49, pnsCached.searchProducts("avocado", "PAK'nSAVE Albany").products.single().rawPrice, 0.001)
+        assertEquals(1.79, nwCached.searchProducts("avocado", "New World Albany").products.single().rawPrice, 0.001)
     }
 
     @Test
@@ -216,15 +371,16 @@ class FreshChoiceR2DataSourceTest {
         val client = buildClient { url ->
             requestedUrls.add(url)
             when {
-                url.endsWith("/stores/index.json") ->
+                url.endsWith("/stores/freshchoice/index.json") ->
                     200 to sampleIndexJson(updatedAt = indexVersion).toByteArray()
-                url.endsWith("/stores/nelsoncity.json.gz") ->
+                url.endsWith("/stores/freshchoice/nelsoncity.json.gz") ->
                     200 to gzip(sampleSnapshotJson(updatedAt = indexVersion, avocadoPrice = avocadoPrice))
                 else -> 404 to ByteArray(0)
             }
         }
 
-        val ds1 = FreshChoiceR2DataSource(
+        val ds1 = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = client,
             baseUrl = "https://r2.example",
             cacheDir = cacheDir,
@@ -243,7 +399,8 @@ class FreshChoiceR2DataSourceTest {
         assertEquals(2, requestedUrls.size)
 
         // New instance with empty memory cache, same updatedAt -> reads index (1 call) and loads snapshot from disk
-        val ds2 = FreshChoiceR2DataSource(
+        val ds2 = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = client,
             baseUrl = "https://r2.example",
             cacheDir = cacheDir,
@@ -262,7 +419,7 @@ class FreshChoiceR2DataSourceTest {
         val r4 = ds2.searchProducts("avocado", "FreshChoice Nelson City")
         assertEquals(1.99, r4.products.first().rawPrice, 0.001)
         assertEquals(5, requestedUrls.size)
-        assertTrue(requestedUrls.last().endsWith("/stores/nelsoncity.json.gz"))
+        assertTrue(requestedUrls.last().endsWith("/stores/freshchoice/nelsoncity.json.gz"))
     }
 
     @Test
@@ -284,8 +441,8 @@ class FreshChoiceR2DataSourceTest {
                         .build()
                     else -> {
                         val bytes = when {
-                            url.endsWith("/stores/index.json") -> sampleIndexJson().toByteArray()
-                            url.endsWith("/stores/nelsoncity.json.gz") -> gzip(sampleSnapshotJson())
+                            url.endsWith("/stores/freshchoice/index.json") -> sampleIndexJson().toByteArray()
+                            url.endsWith("/stores/freshchoice/nelsoncity.json.gz") -> gzip(sampleSnapshotJson())
                             else -> ByteArray(0)
                         }
                         Response.Builder()
@@ -301,7 +458,8 @@ class FreshChoiceR2DataSourceTest {
             .build()
 
         // Warm disk cache
-        val warmer = FreshChoiceR2DataSource(
+        val warmer = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = client,
             baseUrl = "https://r2.example",
             cacheDir = cacheDir,
@@ -313,7 +471,8 @@ class FreshChoiceR2DataSourceTest {
 
         // New instance while offline (503)
         failMode = "503"
-        val offline503 = FreshChoiceR2DataSource(
+        val offline503 = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = client,
             baseUrl = "https://r2.example",
             cacheDir = cacheDir,
@@ -325,7 +484,8 @@ class FreshChoiceR2DataSourceTest {
 
         // New instance while offline (IOException)
         failMode = "io"
-        val offlineIo = FreshChoiceR2DataSource(
+        val offlineIo = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
             client = client,
             baseUrl = "https://r2.example",
             cacheDir = cacheDir,
@@ -337,16 +497,27 @@ class FreshChoiceR2DataSourceTest {
     }
 
     @Test
-    fun resolveStoreEntryHandlesNameSlugPunctuationAndFallback() = runTest {
+    fun resolveStoreEntryHandlesNameSlugPunctuationAndChainPrefixNormalization() = runTest {
+        assertEquals("albany", StoreCatalogR2DataSource.normalizeStoreKey("PAK'nSAVE Albany", StoreChain.PAKN_SAVE))
+        assertEquals("albany", StoreCatalogR2DataSource.normalizeStoreKey("Pak n Save Albany", StoreChain.PAKN_SAVE))
+        assertEquals("metrowillisst", StoreCatalogR2DataSource.normalizeStoreKey("New World Metro Willis St", StoreChain.NEW_WORLD))
+        assertEquals("aucklandcity", StoreCatalogR2DataSource.normalizeStoreKey("Woolworths Auckland City", StoreChain.WOOLWORTHS))
+        assertEquals("nelsoncity", StoreCatalogR2DataSource.normalizeStoreKey("FreshChoice Nelson City", StoreChain.FRESH_CHOICE))
+
         val client = buildClient { url ->
             when {
-                url.endsWith("/stores/index.json") -> 200 to sampleIndexJson().toByteArray()
-                url.endsWith("/stores/nelsoncity.json.gz") -> 200 to gzip(sampleSnapshotJson("nelsoncity"))
-                url.endsWith("/stores/central-mall.json.gz") -> 200 to gzip(sampleSnapshotJson("central-mall"))
+                url.endsWith("/stores/freshchoice/index.json") -> 200 to sampleIndexJson().toByteArray()
+                url.endsWith("/stores/freshchoice/nelsoncity.json.gz") -> 200 to gzip(sampleSnapshotJson("nelsoncity"))
+                url.endsWith("/stores/freshchoice/central-mall.json.gz") -> 200 to gzip(sampleSnapshotJson("central-mall"))
                 else -> 404 to ByteArray(0)
             }
         }
-        val ds = FreshChoiceR2DataSource(client = client, baseUrl = "https://r2.example", logWarn = {})
+        val ds = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
+            client = client,
+            baseUrl = "https://r2.example",
+            logWarn = {}
+        )
 
         // Exact branch name
         val byName = ds.searchProducts("avocado", "FreshChoice Nelson City")
@@ -438,12 +609,17 @@ class FreshChoiceR2DataSourceTest {
 
         val client = buildClient { url ->
             when {
-                url.endsWith("/stores/index.json") -> 200 to sampleIndexJson().toByteArray()
-                url.endsWith("/stores/nelsoncity.json.gz") -> 200 to gzip(snapshotWithMany)
+                url.endsWith("/stores/freshchoice/index.json") -> 200 to sampleIndexJson().toByteArray()
+                url.endsWith("/stores/freshchoice/nelsoncity.json.gz") -> 200 to gzip(snapshotWithMany)
                 else -> 404 to ByteArray(0)
             }
         }
-        val ds = FreshChoiceR2DataSource(client = client, baseUrl = "https://r2.example", logWarn = {})
+        val ds = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
+            client = client,
+            baseUrl = "https://r2.example",
+            logWarn = {}
+        )
 
         // Plural "bananas" matches "banana"
         val bananaRes = ds.searchProducts("bananas", "nelsoncity")
@@ -462,7 +638,7 @@ class FreshChoiceR2DataSourceTest {
 
         // Cap at MAX_SEARCH_RESULTS (25) and exact title ranks first
         val applesRes = ds.searchProducts("apple", "nelsoncity")
-        assertEquals(FreshChoiceR2DataSource.MAX_SEARCH_RESULTS, applesRes.products.size)
+        assertEquals(StoreCatalogR2DataSource.MAX_SEARCH_RESULTS, applesRes.products.size)
         assertEquals("Apple", applesRes.products.first().title)
     }
 
@@ -470,43 +646,64 @@ class FreshChoiceR2DataSourceTest {
     fun unitPriceDerivationAndNormalizationRespectsTitleWeightAndZeroWidthChars() = runTest {
         assertEquals(
             359.0,
-            FreshChoiceR2DataSource.deriveGramsFromUnitPrice(4.2, "$1.17 per 100g")!!,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(4.2, "$1.17 per 100g")!!,
             0.01
         )
         assertEquals(
             849.6,
-            FreshChoiceR2DataSource.deriveGramsFromUnitPrice(5.99, "$7.05 per kg")!!,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(5.99, "$7.05 per kg")!!,
+            0.01
+        )
+        assertEquals(
+            500.0,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(9.98, "$19.96/1kg")!!,
+            0.01
+        )
+        assertEquals(
+            50.0,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(3.89, "$7.78/100g")!!,
+            0.01
+        )
+        assertEquals(
+            1000.0,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(3.99, "$3.99/1L")!!,
             0.01
         )
         assertEquals(
             440.5,
-            FreshChoiceR2DataSource.deriveGramsFromUnitPrice(10.0, "$2.27 per 100ml")!!,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(10.0, "$2.27 per 100ml")!!,
             0.01
         )
         assertEquals(
             2000.0,
-            FreshChoiceR2DataSource.deriveGramsFromUnitPrice(5.0, "$2.50 per litre")!!,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(5.0, "$2.50 per litre")!!,
             0.01
         )
         assertEquals(
             100.0,
-            FreshChoiceR2DataSource.deriveGramsFromUnitPrice(1200.0, "$1,200.00 per 100g")!!,
+            StoreCatalogR2DataSource.deriveGramsFromUnitPrice(1200.0, "$1,200.00 per 100g")!!,
             0.01
         )
-        assertNull(FreshChoiceR2DataSource.deriveGramsFromUnitPrice(2.0, "$2.00 Each"))
-        assertNull(FreshChoiceR2DataSource.deriveGramsFromUnitPrice(5.49, "$1.37 per unit"))
-        assertNull(FreshChoiceR2DataSource.deriveGramsFromUnitPrice(4.0, "$0.02 per 100 sheets"))
+        assertNull(StoreCatalogR2DataSource.deriveGramsFromUnitPrice(2.0, "$2.00 Each"))
+        assertNull(StoreCatalogR2DataSource.deriveGramsFromUnitPrice(2.50, "$2.50/ea"))
+        assertNull(StoreCatalogR2DataSource.deriveGramsFromUnitPrice(5.49, "$1.37 per unit"))
+        assertNull(StoreCatalogR2DataSource.deriveGramsFromUnitPrice(4.0, "$0.02 per 100 sheets"))
 
         val client = buildClient { url ->
             when {
-                url.endsWith("/stores/index.json") -> 200 to sampleIndexJson().toByteArray()
-                url.endsWith("/stores/nelsoncity.json.gz") -> 200 to gzip(sampleSnapshotJson())
+                url.endsWith("/stores/freshchoice/index.json") -> 200 to sampleIndexJson().toByteArray()
+                url.endsWith("/stores/freshchoice/nelsoncity.json.gz") -> 200 to gzip(sampleSnapshotJson())
                 else -> 404 to ByteArray(0)
             }
         }
-        val ds = FreshChoiceR2DataSource(client = client, baseUrl = "https://r2.example", logWarn = {})
+        val ds = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
+            client = client,
+            baseUrl = "https://r2.example",
+            logWarn = {}
+        )
 
-        // Bagels 4 Pack has no weight in title -> derives ~359g from "$1.17 per 100g" & normalizes without AI
+        // Bagels 4 Pack has no weight in title -> derives ~359g from "$1.17 per 100g" & normalizes without estimator
         val bagels = ds.searchProducts("bagels", "nelsoncity").products.single()
         assertEquals(PriceUnitType.PER_PACK, bagels.unitType)
         assertEquals("each", bagels.rawSizeLabel)
@@ -540,7 +737,7 @@ class FreshChoiceR2DataSourceTest {
         assertEquals("Onions Brown (Approx. 7 units per kg)", onion.title)
         assertEquals(PriceUnitType.PER_KG, onion.unitType)
 
-        // Avocado Hass has no explicit weight and no unitPriceText -> stays null so AI/cached weight estimator runs
+        // Avocado Hass has no explicit weight and no unitPriceText -> stays null so weight estimator runs
         val avocado = ds.searchProducts("avocado", "nelsoncity").products.single()
         assertNull(avocado.parsedGramsFromLabel)
         assertNull(WeightNormalizationEngine.extractExplicitGrams(avocado))
@@ -551,11 +748,16 @@ class FreshChoiceR2DataSourceTest {
     fun fetchStoreLocationsFormatsR2Metadata() = runTest {
         val client = buildClient { url ->
             when {
-                url.endsWith("/stores/index.json") -> 200 to sampleIndexJson().toByteArray()
+                url.endsWith("/stores/freshchoice/index.json") -> 200 to sampleIndexJson().toByteArray()
                 else -> 404 to ByteArray(0)
             }
         }
-        val ds = FreshChoiceR2DataSource(client = client, baseUrl = "https://r2.example", logWarn = {})
+        val ds = StoreCatalogR2DataSource(
+            chain = StoreChain.FRESH_CHOICE,
+            client = client,
+            baseUrl = "https://r2.example",
+            logWarn = {}
+        )
         val locations = ds.fetchStoreLocations()
         assertEquals(2, locations.size)
         assertEquals("FreshChoice Central Mall", locations[0].name)

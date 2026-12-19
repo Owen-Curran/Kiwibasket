@@ -3,12 +3,13 @@ package com.example.domain.model
 enum class StoreChain(
     val displayName: String,
     val shortCode: String,
-    val defaultBranch: String
+    val defaultBranch: String,
+    val r2ChainSlug: String
 ) {
-    WOOLWORTHS("Woolworths NZ", "WW", "Woolworths Auckland City"),
-    PAKN_SAVE("PAK'nSAVE", "PNS", "PAK'nSAVE Albany"),
-    NEW_WORLD("New World", "NW", "New World Victoria Park"),
-    FRESH_CHOICE("FreshChoice", "FC", "FreshChoice Nelson City");
+    WOOLWORTHS("Woolworths NZ", "WW", "Woolworths Auckland City", "woolworths"),
+    PAKN_SAVE("PAK'nSAVE", "PNS", "PAK'nSAVE Albany", "paknsave"),
+    NEW_WORLD("New World", "NW", "New World Albany", "newworld"),
+    FRESH_CHOICE("FreshChoice", "FC", "FreshChoice Nelson City", "freshchoice");
 
     companion object {
         fun fromString(raw: String?): StoreChain {

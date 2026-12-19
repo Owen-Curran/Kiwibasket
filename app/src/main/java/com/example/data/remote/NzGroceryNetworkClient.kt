@@ -34,11 +34,14 @@ data class ChainFetchStatus(
 
 class NzGroceryNetworkClient(
     private val client: OkHttpClient = defaultOkHttpClient(),
-    private val freshChoiceR2: FreshChoiceR2DataSource = FreshChoiceR2DataSource(
-        client = client,
-        baseUrl = BuildConfig.FRESHCHOICE_R2_BASE_URL,
-        cacheDir = null
-    ),
+    private val r2Sources: Map<StoreChain, StoreCatalogR2DataSource> = StoreChain.entries.associateWith { chain ->
+        StoreCatalogR2DataSource(
+            chain = chain,
+            client = client,
+            baseUrl = BuildConfig.FRESHCHOICE_R2_BASE_URL,
+            cacheDir = null
+        )
+    },
     private val basktBaseUrl: String = "https://baskt.nz",
     private val woolworthsBaseUrl: String = "https://www.woolworths.co.nz"
 ) {
@@ -48,9 +51,9 @@ class NzGroceryNetworkClient(
 
     /**
      * Searches NZ grocery catalogs concurrently across:
-     * 1) Cloudflare R2 FreshChoice snapshots (`stores/index.json` + `stores/{slug}.json.gz`)
-     * 2) Baskt.nz public v1 REST aggregator (PAK'nSAVE, New World, Woolworths NZ, plus FreshChoice fallback)
-     * 3) Direct Woolworths NZ web JSON API (`api/v1/products`) as a live secondary check
+     * 1) Cloudflare R2 per-chain snapshots (`stores/{chain}/index.json` + `stores/{chain}/{slug}.json.gz`)
+     * 2) Baskt.nz public v1 REST aggregator fallback
+     * 3) Direct Woolworths NZ web JSON API (`api/v1/products`) fallback
      */
     suspend fun searchProducts(
         query: String,
@@ -62,110 +65,105 @@ class NzGroceryNetworkClient(
         }
 
         coroutineScope {
-            val freshChoiceR2Deferred = async {
-                freshChoiceR2.searchProducts(trimmed, preferredStores[StoreChain.FRESH_CHOICE])
+            val r2Deferreds = StoreChain.entries.associateWith { chain ->
+                async {
+                    r2Sources[chain]?.searchProducts(trimmed, preferredStores[chain])
+                }
             }
             val basktItemsDeferred = async { fetchFromBasktSearch(trimmed, preferredStores) }
-            val basktCompareDeferred = async { fetchFromBasktComparison(trimmed, preferredStores) }
             val woolworthsDeferred = async { fetchFromWoolworthsDirect(trimmed, preferredStores[StoreChain.WOOLWORTHS]) }
 
-            val freshChoiceR2Result = freshChoiceR2Deferred.await()
+            val r2Results = r2Deferreds.mapValues { (_, deferred) -> deferred.await() }
             val basktItems = basktItemsDeferred.await()
-            val basktCompare = basktCompareDeferred.await()
             val woolworthsDirect = woolworthsDeferred.await()
 
-            val basktCombined = basktCompare.products + basktItems.products
-            val basktFreshChoiceProducts = basktCombined.filter { it.chain == StoreChain.FRESH_CHOICE }
-            val basktOtherProducts = basktCombined.filter { it.chain != StoreChain.FRESH_CHOICE }
-
-            val r2HasExactStore = freshChoiceR2Result.error == null &&
-                freshChoiceR2Result.resolvedStoreSlug != null &&
-                freshChoiceR2Result.exactBranchMatched
-            val r2UsedAsFallbackStore = freshChoiceR2Result.error == null &&
-                freshChoiceR2Result.resolvedStoreSlug != null &&
-                !freshChoiceR2Result.exactBranchMatched &&
-                basktFreshChoiceProducts.isEmpty()
-            val useR2ForFreshChoice = r2HasExactStore || r2UsedAsFallbackStore
-
-            val freshChoiceProducts = if (useR2ForFreshChoice) {
-                freshChoiceR2Result.products
-            } else {
-                basktFreshChoiceProducts
-            }
-
             val merged = LinkedHashMap<String, StoreProduct>()
-            (basktOtherProducts + woolworthsDirect.products + freshChoiceProducts).forEach { item ->
-                val dedupKey = "${item.chain.name}|${WeightNormalizationEngine.normalizeText(item.title)}|${item.rawPrice}"
-                if (!merged.containsKey(dedupKey)) {
-                    merged[dedupKey] = item
-                }
-            }
-
-            val allProducts = merged.values.toList()
             val statuses = StoreChain.entries.map { chain ->
-                val count = allProducts.count { it.chain == chain }
-                if (chain == StoreChain.FRESH_CHOICE) {
-                    buildFreshChoiceStatus(
-                        count = count,
-                        useR2 = useR2ForFreshChoice,
-                        r2HasExactStore = r2HasExactStore,
-                        r2Result = freshChoiceR2Result,
-                        basktItems = basktItems,
-                        basktCompare = basktCompare
-                    )
-                } else {
-                    val note = when {
-                        count > 0 -> "Live catalog ($count items)"
-                        chain == StoreChain.WOOLWORTHS && woolworthsDirect.error != null && basktItems.error != null ->
-                            "Endpoint unreachable (${basktItems.error})"
-                        basktItems.error != null -> "Aggregator error: ${basktItems.error}"
-                        else -> "No matching items at selected store"
+                val r2Result = r2Results[chain]
+                val fallbackProducts = buildList {
+                    addAll(basktItems.products.filter { it.chain == chain })
+                    if (chain == StoreChain.WOOLWORTHS) {
+                        addAll(woolworthsDirect.products)
                     }
-                    ChainFetchStatus(
-                        chain = chain,
-                        succeeded = count > 0 || (basktItems.error == null && basktCompare.error == null),
-                        itemCount = count,
-                        statusNote = note
-                    )
                 }
+
+                val r2HasExactStore = r2Result != null &&
+                    r2Result.error == null &&
+                    r2Result.resolvedStoreSlug != null &&
+                    r2Result.exactBranchMatched
+                val r2UsedAsFallbackStore = r2Result != null &&
+                    r2Result.error == null &&
+                    r2Result.resolvedStoreSlug != null &&
+                    !r2Result.exactBranchMatched &&
+                    fallbackProducts.isEmpty()
+                val useR2 = r2HasExactStore || r2UsedAsFallbackStore
+
+                val chainProducts = if (useR2) r2Result!!.products else fallbackProducts
+                var uniqueAddedCount = 0
+                chainProducts.forEach { item ->
+                    val dedupKey = "${item.chain.name}|${WeightNormalizationEngine.normalizeText(item.title)}|${item.rawPrice}"
+                    if (!merged.containsKey(dedupKey)) {
+                        merged[dedupKey] = item
+                        uniqueAddedCount++
+                    }
+                }
+
+                buildChainStatus(
+                    chain = chain,
+                    count = uniqueAddedCount,
+                    useR2 = useR2,
+                    r2HasExactStore = r2HasExactStore,
+                    r2Result = r2Result,
+                    basktItems = basktItems,
+                    woolworthsDirect = if (chain == StoreChain.WOOLWORTHS) woolworthsDirect else null
+                )
             }
 
-            ScrapeResult(allProducts, statuses)
+            ScrapeResult(merged.values.toList(), statuses)
         }
     }
 
-    private fun buildFreshChoiceStatus(
+    private fun buildChainStatus(
+        chain: StoreChain,
         count: Int,
         useR2: Boolean,
         r2HasExactStore: Boolean,
-        r2Result: FreshChoiceR2SearchResult,
+        r2Result: R2SearchResult?,
         basktItems: EndpointFetch,
-        basktCompare: EndpointFetch
+        woolworthsDirect: EndpointFetch?
     ): ChainFetchStatus {
         return if (useR2) {
-            val branchLabel = r2Result.resolvedBranchName ?: "FreshChoice R2"
+            val branchLabel = r2Result?.resolvedBranchName ?: "${chain.displayName} R2"
             val note = when {
-                count > 0 && r2HasExactStore -> "FreshChoice R2 ($count items)"
+                count > 0 && r2HasExactStore -> "${chain.displayName} R2 ($count items)"
                 count > 0 -> "R2 snapshot ($branchLabel: $count items)"
                 else -> "No matching items in $branchLabel"
             }
             ChainFetchStatus(
-                chain = StoreChain.FRESH_CHOICE,
+                chain = chain,
                 succeeded = true,
                 itemCount = count,
                 statusNote = note
             )
         } else {
+            val r2Err = r2Result?.error
+            val wwErr = woolworthsDirect?.error
+            val basktErr = basktItems.error
             val note = when {
                 count > 0 -> "Live catalog ($count items)"
-                r2Result.error != null && basktItems.error != null ->
-                    "Endpoint unreachable (R2: ${r2Result.error}; Baskt: ${basktItems.error})"
-                basktItems.error != null -> "Aggregator error: ${basktItems.error}"
+                r2Err != null && wwErr != null && basktErr != null ->
+                    "Endpoint unreachable (R2: $r2Err; WW: $wwErr; Baskt: $basktErr)"
+                r2Err != null && basktErr != null ->
+                    "Endpoint unreachable (R2: $r2Err; Baskt: $basktErr)"
+                wwErr != null && basktErr != null ->
+                    "Endpoint unreachable ($basktErr)"
+                basktErr != null -> "Aggregator error: $basktErr"
+                r2Err != null -> "R2 error: $r2Err"
                 else -> "No matching items at selected store"
             }
             ChainFetchStatus(
-                chain = StoreChain.FRESH_CHOICE,
-                succeeded = count > 0 || (basktItems.error == null && basktCompare.error == null),
+                chain = chain,
+                succeeded = count > 0 || basktErr == null,
                 itemCount = count,
                 statusNote = note
             )
@@ -174,37 +172,30 @@ class NzGroceryNetworkClient(
 
     suspend fun fetchLocations(): List<StoreLocation> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val r2Deferred = async { freshChoiceR2.fetchStoreLocations() }
+            val r2Deferreds = StoreChain.entries.associateWith { chain ->
+                async { r2Sources[chain]?.fetchStoreLocations().orEmpty() }
+            }
             val basktDeferred = async { fetchBasktLocations() }
 
-            val r2FreshChoice = r2Deferred.await()
+            val r2LocationsByChain = r2Deferreds.mapValues { (_, deferred) -> deferred.await() }
             val basktLocations = basktDeferred.await()
+            val fallbackByChain = defaultFallbackLocations().groupBy { it.chain }
 
-            val fallback = defaultFallbackLocations()
-            val otherLocations = basktLocations
-                .filter { it.chain != StoreChain.FRESH_CHOICE }
-                .ifEmpty { fallback.filter { it.chain != StoreChain.FRESH_CHOICE } }
+            StoreChain.entries.flatMap { chain ->
+                val r2Locs = r2LocationsByChain[chain].orEmpty()
+                val basktChainLocs = basktLocations.filter { it.chain == chain }
+                val seenKeys = LinkedHashSet<String>()
+                val merged = mutableListOf<StoreLocation>()
 
-            val extraFreshChoice = basktLocations
-                .filter { it.chain == StoreChain.FRESH_CHOICE }
-                .ifEmpty { fallback.filter { it.chain == StoreChain.FRESH_CHOICE } }
-
-            val seenFcKeys = LinkedHashSet<String>()
-            val mergedFreshChoice = mutableListOf<StoreLocation>()
-            for (loc in r2FreshChoice) {
-                val key = FreshChoiceR2DataSource.normalizeStoreKey(loc.name)
-                if (seenFcKeys.add(key)) {
-                    mergedFreshChoice.add(loc)
+                for (loc in r2Locs + basktChainLocs) {
+                    val key = StoreCatalogR2DataSource.normalizeStoreKey(loc.name, chain)
+                    if (key.isEmpty() || seenKeys.add(key)) {
+                        merged.add(loc)
+                    }
                 }
-            }
-            for (loc in extraFreshChoice) {
-                val key = FreshChoiceR2DataSource.normalizeStoreKey(loc.name)
-                if (seenFcKeys.add(key)) {
-                    mergedFreshChoice.add(loc)
-                }
-            }
 
-            otherLocations + mergedFreshChoice
+                merged.ifEmpty { fallbackByChain[chain].orEmpty() }
+            }
         }
     }
 
@@ -242,15 +233,6 @@ class NzGroceryNetworkClient(
     ): EndpointFetch {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "$normalizedBasktBaseUrl/api/v1/items?q=$encoded&search=$encoded&limit=30"
-        return executeBasktGet(url, preferredStores)
-    }
-
-    private fun fetchFromBasktComparison(
-        query: String,
-        preferredStores: Map<StoreChain, String>
-    ): EndpointFetch {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val url = "$normalizedBasktBaseUrl/api/v1/items/comparison?q=$encoded&query=$encoded"
         return executeBasktGet(url, preferredStores)
     }
 
@@ -399,7 +381,6 @@ class NzGroceryNetworkClient(
         for (arr in arrays) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                // Check if item wraps multiple store offers (e.g. comparison payload)
                 val nestedOffers = obj.optJSONArray("offers")
                     ?: obj.optJSONArray("prices")
                     ?: obj.optJSONArray("stores")
@@ -516,7 +497,7 @@ class NzGroceryNetworkClient(
         StoreLocation("pns_syl", StoreChain.PAKN_SAVE, "PAK'nSAVE Sylvia Park", "Auckland"),
         StoreLocation("pns_kil", StoreChain.PAKN_SAVE, "PAK'nSAVE Kilbirnie", "Wellington"),
         StoreLocation("pns_ric", StoreChain.PAKN_SAVE, "PAK'nSAVE Riccarton", "Christchurch"),
-        StoreLocation("nw_vic", StoreChain.NEW_WORLD, "New World Victoria Park", "Auckland"),
+        StoreLocation("nw_alb", StoreChain.NEW_WORLD, "New World Albany", "Auckland"),
         StoreLocation("nw_met", StoreChain.NEW_WORLD, "New World Metro Willis St", "Wellington"),
         StoreLocation("nw_fend", StoreChain.NEW_WORLD, "New World Fendalton", "Christchurch"),
         StoreLocation("fc_nel", StoreChain.FRESH_CHOICE, "FreshChoice Nelson City", "Nelson"),
@@ -540,15 +521,18 @@ class NzGroceryNetworkClient(
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
                     val httpClient = defaultOkHttpClient()
-                    val cacheDir = File(context.applicationContext.cacheDir, "freshchoice_r2")
-                    val r2 = FreshChoiceR2DataSource(
-                        client = httpClient,
-                        baseUrl = BuildConfig.FRESHCHOICE_R2_BASE_URL,
-                        cacheDir = cacheDir
-                    )
+                    val r2RootDir = File(context.applicationContext.cacheDir, "catalog_r2")
+                    val sources = StoreChain.entries.associateWith { chain ->
+                        StoreCatalogR2DataSource(
+                            chain = chain,
+                            client = httpClient,
+                            baseUrl = BuildConfig.FRESHCHOICE_R2_BASE_URL,
+                            cacheDir = File(r2RootDir, chain.r2ChainSlug)
+                        )
+                    }
                     NzGroceryNetworkClient(
                         client = httpClient,
-                        freshChoiceR2 = r2
+                        r2Sources = sources
                     )
                 }.also { INSTANCE = it }
             }

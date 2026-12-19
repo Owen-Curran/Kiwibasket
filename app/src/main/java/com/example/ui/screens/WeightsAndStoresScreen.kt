@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -19,18 +21,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cached
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Store
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -52,6 +57,7 @@ import com.example.domain.model.DisplayUnit
 import com.example.domain.model.NormalizedPriceResult
 import com.example.domain.model.PriceUnitType
 import com.example.domain.model.StoreChain
+import com.example.domain.model.StoreLocation
 import com.example.domain.model.StoreProduct
 import com.example.domain.model.WeightEstimate
 import com.example.domain.model.WeightSource
@@ -74,6 +80,7 @@ fun WeightsAndStoresScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var editingEstimate by remember { mutableStateOf<WeightEstimate?>(null) }
+    var pickingStoreChain by remember { mutableStateOf<StoreChain?>(null) }
 
     LaunchedEffect(feedback) {
         val msg = feedback
@@ -147,36 +154,17 @@ fun WeightsAndStoresScreen(
                                 StoreChain.FRESH_CHOICE -> profile?.preferredFreshChoiceStore
                             }.orEmpty().ifBlank { chain.defaultBranch }
 
-                            val chainLocations = locations.filter { it.chain == chain }
-                            var menuExpanded by remember { mutableStateOf(false) }
-
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 StoreBrandPill(chain)
-                                Box {
-                                    TextButton(
-                                        onClick = { menuExpanded = true },
-                                        modifier = Modifier.height(48.dp)
-                                    ) {
-                                        Text(selectedBranch)
-                                    }
-                                    DropdownMenu(
-                                        expanded = menuExpanded,
-                                        onDismissRequest = { menuExpanded = false }
-                                    ) {
-                                        chainLocations.forEach { loc ->
-                                            DropdownMenuItem(
-                                                text = { Text("${loc.name} (${loc.region})") },
-                                                onClick = {
-                                                    menuExpanded = false
-                                                    viewModel.selectStoreBranch(chain, loc.name)
-                                                }
-                                            )
-                                        }
-                                    }
+                                TextButton(
+                                    onClick = { pickingStoreChain = chain },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(selectedBranch)
                                 }
                             }
                         }
@@ -365,4 +353,122 @@ fun WeightsAndStoresScreen(
             }
         )
     }
+
+    pickingStoreChain?.let { chain ->
+        val chainLocations = locations.filter { it.chain == chain }
+        val currentSelected = when (chain) {
+            StoreChain.WOOLWORTHS -> profile?.preferredWoolworthsStore
+            StoreChain.PAKN_SAVE -> profile?.preferredPaknsaveStore
+            StoreChain.NEW_WORLD -> profile?.preferredNewWorldStore
+            StoreChain.FRESH_CHOICE -> profile?.preferredFreshChoiceStore
+        }.orEmpty().ifBlank { chain.defaultBranch }
+
+        StorePickerDialog(
+            chain = chain,
+            selectedBranch = currentSelected,
+            locations = chainLocations,
+            onDismiss = { pickingStoreChain = null },
+            onSelect = { branchName ->
+                pickingStoreChain = null
+                viewModel.selectStoreBranch(chain, branchName)
+            }
+        )
+    }
+}
+
+@Composable
+private fun StorePickerDialog(
+    chain: StoreChain,
+    selectedBranch: String,
+    locations: List<StoreLocation>,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    var filterQuery by remember(chain) { mutableStateOf("") }
+    val filtered = remember(locations, filterQuery) {
+        val q = filterQuery.trim()
+        if (q.isEmpty()) {
+            locations
+        } else {
+            locations.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.region.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Select ${chain.displayName} Store") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("Search ${locations.size} branches...") },
+                    leadingIcon = {
+                        Icon(imageVector = Icons.Outlined.Search, contentDescription = null)
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "No branches matched \"$filterQuery\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp)
+                    ) {
+                        items(filtered, key = { it.id }) { loc ->
+                            val isSelected = loc.name.equals(selectedBranch, ignoreCase = true)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(loc.name) }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = loc.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (loc.region.isNotBlank()) {
+                                        Text(
+                                            text = loc.region,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }

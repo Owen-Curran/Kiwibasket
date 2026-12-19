@@ -47,34 +47,48 @@ class NzGroceryNetworkClientTest {
             .build()
     }
 
-    private val r2IndexJson = """
+    private fun createR2Sources(client: OkHttpClient): Map<StoreChain, StoreCatalogR2DataSource> {
+        return StoreChain.entries.associateWith { chain ->
+            StoreCatalogR2DataSource(
+                chain = chain,
+                client = client,
+                baseUrl = "https://r2.test",
+                logWarn = {}
+            )
+        }
+    }
+
+    private fun indexJson(chainSlug: String, storeSlug: String, branchName: String, itemCount: Int) = """
         {
-          "updatedAt": "2026-12-18T21:55:03.371748Z",
+          "chain": "$chainSlug",
+          "updatedAt": "2026-12-19T08:00:00.000000Z",
           "storeCount": 1,
           "stores": {
-            "nelsoncity": {
-              "storeSlug": "nelsoncity",
-              "branchName": "FreshChoice Nelson City",
-              "updatedAt": "2026-12-18T21:55:03.371748Z",
-              "itemCount": 8048
+            "$storeSlug": {
+              "chain": "$chainSlug",
+              "storeSlug": "$storeSlug",
+              "branchName": "$branchName",
+              "updatedAt": "2026-12-19T08:00:00.000000Z",
+              "itemCount": $itemCount
             }
           }
         }
     """.trimIndent()
 
-    private val r2NelsonSnapshotJson = """
+    private fun snapshotJson(chainSlug: String, storeSlug: String, id: String, title: String, price: Double) = """
         {
-          "storeSlug": "nelsoncity",
-          "updatedAt": "2026-12-18T21:55:03.371748Z",
+          "chain": "$chainSlug",
+          "storeSlug": "$storeSlug",
+          "updatedAt": "2026-12-19T08:00:00.000000Z",
           "itemCount": 1,
           "items": [
             {
-              "id": "nelsoncity_avo",
-              "title": "R2 Hass Avocado",
-              "price": 2.49,
+              "id": "$id",
+              "title": "$title",
+              "price": $price,
               "unitText": "each",
               "unitPriceText": "",
-              "searchTokens": ["r2", "hass", "avocado"]
+              "searchTokens": ["hass", "avocado"]
             }
           ]
         }
@@ -91,16 +105,16 @@ class NzGroceryNetworkClientTest {
               "size": "ea"
             },
             {
-              "name": "PAK'nSAVE Hass Avocado",
+              "name": "Stale Baskt PNS Avocado",
               "chain": "PAK'nSAVE",
-              "price": 1.89,
+              "price": 8.99,
               "unit": "ea",
               "size": "ea"
             },
             {
-              "name": "New World Hass Avocado",
+              "name": "Stale Baskt NW Avocado",
               "chain": "New World",
-              "price": 2.29,
+              "price": 8.49,
               "unit": "ea",
               "size": "ea"
             }
@@ -134,21 +148,87 @@ class NzGroceryNetworkClientTest {
     }
 
     @Test
-    fun exactR2BranchUsesR2ExclusivelyForFreshChoiceWhileKeepingOtherChains() = runTest {
+    fun allThreeR2ChainsWorkWhenBasktAndWoolworthsFail() = runTest {
         val client = buildClient { url ->
             when {
-                url.startsWith("https://r2.test/stores/index.json") -> 200 to r2IndexJson.toByteArray()
-                url.startsWith("https://r2.test/stores/nelsoncity.json.gz") -> 200 to gzip(r2NelsonSnapshotJson)
-                url.startsWith("https://baskt.test/api/v1/items/comparison") -> 200 to """{"items":[]}""".toByteArray()
-                url.startsWith("https://baskt.test/api/v1/items") -> 200 to basktItemsJson.toByteArray()
-                url.startsWith("https://ww.test/api/v1/products") -> 200 to woolworthsJson.toByteArray()
+                url == "https://r2.test/stores/freshchoice/index.json" ->
+                    200 to indexJson("freshchoice", "nelsoncity", "FreshChoice Nelson City", 8048).toByteArray()
+                url == "https://r2.test/stores/freshchoice/nelsoncity.json.gz" ->
+                    200 to gzip(snapshotJson("freshchoice", "nelsoncity", "fc_avo", "R2 FC Hass Avocado", 2.49))
+                url == "https://r2.test/stores/paknsave/index.json" ->
+                    200 to indexJson("paknsave", "albany", "PAK'nSAVE Albany", 13357).toByteArray()
+                url == "https://r2.test/stores/paknsave/albany.json.gz" ->
+                    200 to gzip(snapshotJson("paknsave", "albany", "pns_avo", "R2 PNS Hass Avocado", 1.49))
+                url == "https://r2.test/stores/newworld/index.json" ->
+                    200 to indexJson("newworld", "albany", "New World Albany", 15140).toByteArray()
+                url == "https://r2.test/stores/newworld/albany.json.gz" ->
+                    200 to gzip(snapshotJson("newworld", "albany", "nw_avo", "R2 NW Hass Avocado", 1.79))
+                url == "https://r2.test/stores/woolworths/index.json" ->
+                    404 to ByteArray(0)
+                url.startsWith("https://baskt.test/") ->
+                    503 to ByteArray(0)
+                url.startsWith("https://ww.test/") ->
+                    503 to ByteArray(0)
                 else -> 404 to ByteArray(0)
             }
         }
-        val r2 = FreshChoiceR2DataSource(client = client, baseUrl = "https://r2.test", logWarn = {})
         val net = NzGroceryNetworkClient(
             client = client,
-            freshChoiceR2 = r2,
+            r2Sources = createR2Sources(client),
+            basktBaseUrl = "https://baskt.test",
+            woolworthsBaseUrl = "https://ww.test"
+        )
+
+        val result = net.searchProducts(
+            query = "avocado",
+            preferredStores = mapOf(
+                StoreChain.FRESH_CHOICE to "FreshChoice Nelson City",
+                StoreChain.PAKN_SAVE to "PAK'nSAVE Albany",
+                StoreChain.NEW_WORLD to "New World Albany",
+                StoreChain.WOOLWORTHS to "Woolworths Auckland City"
+            )
+        )
+
+        assertEquals(1.49, result.products.first { it.chain == StoreChain.PAKN_SAVE }.rawPrice, 0.001)
+        assertEquals(1.79, result.products.first { it.chain == StoreChain.NEW_WORLD }.rawPrice, 0.001)
+        assertEquals(2.49, result.products.first { it.chain == StoreChain.FRESH_CHOICE }.rawPrice, 0.001)
+        assertTrue(result.products.none { it.chain == StoreChain.WOOLWORTHS })
+
+        val fcStatus = result.sourceStatus.first { it.chain == StoreChain.FRESH_CHOICE }
+        val pnsStatus = result.sourceStatus.first { it.chain == StoreChain.PAKN_SAVE }
+        val nwStatus = result.sourceStatus.first { it.chain == StoreChain.NEW_WORLD }
+        val wwStatus = result.sourceStatus.first { it.chain == StoreChain.WOOLWORTHS }
+
+        assertTrue(fcStatus.succeeded)
+        assertEquals("FreshChoice R2 (1 items)", fcStatus.statusNote)
+        assertTrue(pnsStatus.succeeded)
+        assertEquals("PAK'nSAVE R2 (1 items)", pnsStatus.statusNote)
+        assertTrue(nwStatus.succeeded)
+        assertEquals("New World R2 (1 items)", nwStatus.statusNote)
+        assertFalse(wwStatus.succeeded)
+        assertEquals(0, wwStatus.itemCount)
+    }
+
+    @Test
+    fun exactR2BranchExcludesStaleBasktWhileUsingOtherAvailableFeeds() = runTest {
+        val client = buildClient { url ->
+            when {
+                url == "https://r2.test/stores/freshchoice/index.json" ->
+                    200 to indexJson("freshchoice", "nelsoncity", "FreshChoice Nelson City", 8048).toByteArray()
+                url == "https://r2.test/stores/freshchoice/nelsoncity.json.gz" ->
+                    200 to gzip(snapshotJson("freshchoice", "nelsoncity", "fc_avo", "R2 Hass Avocado", 2.49))
+                url.startsWith("https://r2.test/") ->
+                    404 to ByteArray(0)
+                url.startsWith("https://baskt.test/api/v1/items") ->
+                    200 to basktItemsJson.toByteArray()
+                url.startsWith("https://ww.test/api/v1/products") ->
+                    200 to woolworthsJson.toByteArray()
+                else -> 404 to ByteArray(0)
+            }
+        }
+        val net = NzGroceryNetworkClient(
+            client = client,
+            r2Sources = createR2Sources(client),
             basktBaseUrl = "https://baskt.test",
             woolworthsBaseUrl = "https://ww.test"
         )
@@ -163,24 +243,20 @@ class NzGroceryNetworkClientTest {
         assertEquals("R2 Hass Avocado", fcProducts.first().title)
         assertFalse(fcProducts.any { it.title == "Stale Baskt Avocado" })
 
-        assertTrue(result.products.any { it.chain == StoreChain.PAKN_SAVE && it.title == "PAK'nSAVE Hass Avocado" })
-        assertTrue(result.products.any { it.chain == StoreChain.NEW_WORLD && it.title == "New World Hass Avocado" })
+        assertTrue(result.products.any { it.chain == StoreChain.PAKN_SAVE && it.title == "Stale Baskt PNS Avocado" })
+        assertTrue(result.products.any { it.chain == StoreChain.NEW_WORLD && it.title == "Stale Baskt NW Avocado" })
         assertTrue(result.products.any { it.chain == StoreChain.WOOLWORTHS })
-
-        val fcStatus = result.sourceStatus.first { it.chain == StoreChain.FRESH_CHOICE }
-        assertTrue(fcStatus.succeeded)
-        assertEquals(1, fcStatus.itemCount)
-        assertEquals("FreshChoice R2 (1 items)", fcStatus.statusNote)
     }
 
     @Test
     fun unindexedBranchUsesBasktWhenAvailableAndFallsBackToR2WhenBasktFails() = runTest {
-        // Case A: Unindexed branch + Baskt returns FreshChoice items -> Baskt FreshChoice used
         val basktUpClient = buildClient { url ->
             when {
-                url.startsWith("https://r2.test/stores/index.json") -> 200 to r2IndexJson.toByteArray()
-                url.startsWith("https://r2.test/stores/nelsoncity.json.gz") -> 200 to gzip(r2NelsonSnapshotJson)
-                url.startsWith("https://baskt.test/api/v1/items/comparison") -> 200 to """{"items":[]}""".toByteArray()
+                url == "https://r2.test/stores/freshchoice/index.json" ->
+                    200 to indexJson("freshchoice", "nelsoncity", "FreshChoice Nelson City", 8048).toByteArray()
+                url == "https://r2.test/stores/freshchoice/nelsoncity.json.gz" ->
+                    200 to gzip(snapshotJson("freshchoice", "nelsoncity", "fc_avo", "R2 Hass Avocado", 2.49))
+                url.startsWith("https://r2.test/") -> 404 to ByteArray(0)
                 url.startsWith("https://baskt.test/api/v1/items") -> 200 to basktItemsJson.toByteArray()
                 url.startsWith("https://ww.test/api/v1/products") -> 503 to ByteArray(0)
                 else -> 404 to ByteArray(0)
@@ -188,7 +264,7 @@ class NzGroceryNetworkClientTest {
         }
         val netBasktUp = NzGroceryNetworkClient(
             client = basktUpClient,
-            freshChoiceR2 = FreshChoiceR2DataSource(client = basktUpClient, baseUrl = "https://r2.test", logWarn = {}),
+            r2Sources = createR2Sources(basktUpClient),
             basktBaseUrl = "https://baskt.test",
             woolworthsBaseUrl = "https://ww.test"
         )
@@ -200,11 +276,13 @@ class NzGroceryNetworkClientTest {
         assertEquals(1, fcFromBaskt.size)
         assertEquals("Stale Baskt Avocado", fcFromBaskt.first().title)
 
-        // Case B: Unindexed branch + Baskt returns 503 -> falls back to R2's Nelson City snapshot
         val basktDownClient = buildClient { url ->
             when {
-                url.startsWith("https://r2.test/stores/index.json") -> 200 to r2IndexJson.toByteArray()
-                url.startsWith("https://r2.test/stores/nelsoncity.json.gz") -> 200 to gzip(r2NelsonSnapshotJson)
+                url == "https://r2.test/stores/freshchoice/index.json" ->
+                    200 to indexJson("freshchoice", "nelsoncity", "FreshChoice Nelson City", 8048).toByteArray()
+                url == "https://r2.test/stores/freshchoice/nelsoncity.json.gz" ->
+                    200 to gzip(snapshotJson("freshchoice", "nelsoncity", "fc_avo", "R2 Hass Avocado", 2.49))
+                url.startsWith("https://r2.test/") -> 404 to ByteArray(0)
                 url.startsWith("https://baskt.test/") -> 503 to ByteArray(0)
                 url.startsWith("https://ww.test/api/v1/products") -> 200 to woolworthsJson.toByteArray()
                 else -> 404 to ByteArray(0)
@@ -212,7 +290,7 @@ class NzGroceryNetworkClientTest {
         }
         val netBasktDown = NzGroceryNetworkClient(
             client = basktDownClient,
-            freshChoiceR2 = FreshChoiceR2DataSource(client = basktDownClient, baseUrl = "https://r2.test", logWarn = {}),
+            r2Sources = createR2Sources(basktDownClient),
             basktBaseUrl = "https://baskt.test",
             woolworthsBaseUrl = "https://ww.test"
         )
@@ -234,7 +312,6 @@ class NzGroceryNetworkClientTest {
         val client = buildClient { url ->
             when {
                 url.startsWith("https://r2.test/") -> 503 to ByteArray(0)
-                url.startsWith("https://baskt.test/api/v1/items/comparison") -> 200 to """{"items":[]}""".toByteArray()
                 url.startsWith("https://baskt.test/api/v1/items") -> 200 to basktItemsJson.toByteArray()
                 url.startsWith("https://ww.test/") -> 503 to ByteArray(0)
                 else -> 404 to ByteArray(0)
@@ -242,7 +319,7 @@ class NzGroceryNetworkClientTest {
         }
         val net = NzGroceryNetworkClient(
             client = client,
-            freshChoiceR2 = FreshChoiceR2DataSource(client = client, baseUrl = "https://r2.test", logWarn = {}),
+            r2Sources = createR2Sources(client),
             basktBaseUrl = "https://baskt.test",
             woolworthsBaseUrl = "https://ww.test"
         )
@@ -256,12 +333,12 @@ class NzGroceryNetworkClientTest {
     }
 
     @Test
-    fun fetchLocationsPrioritizesR2DeduplicatesAndPreservesOtherChains() = runTest {
-        // Case 1: Both R2 and Baskt succeed; Nelson City shouldn't duplicate, R2 comes first
+    fun fetchLocationsPrioritizesR2PerChainDeduplicatesAndPreservesFallback() = runTest {
         val basktLocsJson = """
             {
               "locations": [
                 { "id": "p1", "chain": "PAK'nSAVE", "name": "PAK'nSAVE Albany", "region": "Auckland" },
+                { "id": "p2", "chain": "PAK'nSAVE", "name": "PAK'nSAVE Kilbirnie", "region": "Wellington" },
                 { "id": "fc1", "chain": "FreshChoice", "name": "FreshChoice Nelson City", "region": "Nelson" },
                 { "id": "fc2", "chain": "FreshChoice", "name": "FreshChoice Merivale", "region": "Christchurch" }
               ]
@@ -269,14 +346,19 @@ class NzGroceryNetworkClientTest {
         """.trimIndent()
         val bothUpClient = buildClient { url ->
             when {
-                url.startsWith("https://r2.test/stores/index.json") -> 200 to r2IndexJson.toByteArray()
+                url == "https://r2.test/stores/freshchoice/index.json" ->
+                    200 to indexJson("freshchoice", "nelsoncity", "FreshChoice Nelson City", 8048).toByteArray()
+                url == "https://r2.test/stores/paknsave/index.json" ->
+                    200 to indexJson("paknsave", "albany", "PAK'nSAVE Albany", 13357).toByteArray()
+                url == "https://r2.test/stores/newworld/index.json" ->
+                    200 to indexJson("newworld", "albany", "New World Albany", 15140).toByteArray()
                 url.startsWith("https://baskt.test/api/v1/locations") -> 200 to basktLocsJson.toByteArray()
                 else -> 404 to ByteArray(0)
             }
         }
         val netBoth = NzGroceryNetworkClient(
             client = bothUpClient,
-            freshChoiceR2 = FreshChoiceR2DataSource(client = bothUpClient, baseUrl = "https://r2.test", logWarn = {}),
+            r2Sources = createR2Sources(bothUpClient),
             basktBaseUrl = "https://baskt.test",
             woolworthsBaseUrl = "https://ww.test"
         )
@@ -286,29 +368,45 @@ class NzGroceryNetworkClientTest {
         assertEquals("FreshChoice Nelson City", fcLocsBoth[0].name)
         assertEquals("R2 Live · 8,048 items", fcLocsBoth[0].region)
         assertEquals("FreshChoice Merivale", fcLocsBoth[1].name)
-        assertTrue(locsBoth.any { it.chain == StoreChain.PAKN_SAVE && it.name == "PAK'nSAVE Albany" })
 
-        // Case 2: Baskt returns 500 -> non-FreshChoice fallbacks preserved, R2 FreshChoice first & deduplicated
+        val pnsLocsBoth = locsBoth.filter { it.chain == StoreChain.PAKN_SAVE }
+        assertEquals(2, pnsLocsBoth.size)
+        assertEquals("PAK'nSAVE Albany", pnsLocsBoth[0].name)
+        assertEquals("R2 Live · 13,357 items", pnsLocsBoth[0].region)
+        assertEquals("PAK'nSAVE Kilbirnie", pnsLocsBoth[1].name)
+
+        val nwLocsBoth = locsBoth.filter { it.chain == StoreChain.NEW_WORLD }
+        assertEquals(1, nwLocsBoth.size)
+        assertEquals("New World Albany", nwLocsBoth[0].name)
+        assertEquals("R2 Live · 15,140 items", nwLocsBoth[0].region)
+
+        // Woolworths has no R2 or Baskt locations -> falls back to defaultFallbackLocations()
+        val wwLocsBoth = locsBoth.filter { it.chain == StoreChain.WOOLWORTHS }
+        assertTrue(wwLocsBoth.any { it.name == "Woolworths Auckland City" })
+
+        // Baskt returns 500 -> R2 chains keep live stores, Woolworths gets fallback
         val basktDownClient = buildClient { url ->
             when {
-                url.startsWith("https://r2.test/stores/index.json") -> 200 to r2IndexJson.toByteArray()
+                url == "https://r2.test/stores/freshchoice/index.json" ->
+                    200 to indexJson("freshchoice", "nelsoncity", "FreshChoice Nelson City", 8048).toByteArray()
+                url == "https://r2.test/stores/paknsave/index.json" ->
+                    200 to indexJson("paknsave", "albany", "PAK'nSAVE Albany", 13357).toByteArray()
+                url == "https://r2.test/stores/newworld/index.json" ->
+                    200 to indexJson("newworld", "albany", "New World Albany", 15140).toByteArray()
                 url.startsWith("https://baskt.test/api/v1/locations") -> 500 to ByteArray(0)
                 else -> 404 to ByteArray(0)
             }
         }
         val netBasktDown = NzGroceryNetworkClient(
             client = basktDownClient,
-            freshChoiceR2 = FreshChoiceR2DataSource(client = basktDownClient, baseUrl = "https://r2.test", logWarn = {}),
+            r2Sources = createR2Sources(basktDownClient),
             basktBaseUrl = "https://baskt.test",
             woolworthsBaseUrl = "https://ww.test"
         )
         val locsDown = netBasktDown.fetchLocations()
-        val fcLocsDown = locsDown.filter { it.chain == StoreChain.FRESH_CHOICE }
-        assertEquals("FreshChoice Nelson City", fcLocsDown.first().name)
-        assertEquals("R2 Live · 8,048 items", fcLocsDown.first().region)
-        assertEquals(1, fcLocsDown.count { it.name == "FreshChoice Nelson City" })
+        assertEquals(1, locsDown.count { it.chain == StoreChain.FRESH_CHOICE && it.name == "FreshChoice Nelson City" })
+        assertEquals(1, locsDown.count { it.chain == StoreChain.PAKN_SAVE && it.name == "PAK'nSAVE Albany" })
+        assertEquals(1, locsDown.count { it.chain == StoreChain.NEW_WORLD && it.name == "New World Albany" })
         assertTrue(locsDown.any { it.chain == StoreChain.WOOLWORTHS })
-        assertTrue(locsDown.any { it.chain == StoreChain.PAKN_SAVE })
-        assertTrue(locsDown.any { it.chain == StoreChain.NEW_WORLD })
     }
 }

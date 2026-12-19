@@ -341,6 +341,26 @@ fun CompareScreen(
                             }
                         }
 
+                        val unavailableChains = state.chainStatuses.filter { status ->
+                            status.chain in selectedChains && !status.succeeded && status.itemCount == 0
+                        }
+                        if (unavailableChains.isNotEmpty()) {
+                            item {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Feed unavailable: ${unavailableChains.joinToString(", ") { it.chain.displayName }}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         if (state.groups.isEmpty()) {
                             item {
                                 Card(

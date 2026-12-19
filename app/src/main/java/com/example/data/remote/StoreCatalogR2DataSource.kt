@@ -27,6 +27,7 @@ import kotlin.math.round
 
 @JsonClass(generateAdapter = true)
 data class R2StoreIndexDto(
+    val chain: String? = null,
     val updatedAt: String? = null,
     val storeCount: Int? = null,
     val stores: Map<String, R2StoreIndexEntryDto>? = null
@@ -34,6 +35,7 @@ data class R2StoreIndexDto(
 
 @JsonClass(generateAdapter = true)
 data class R2StoreIndexEntryDto(
+    val chain: String? = null,
     val storeSlug: String? = null,
     val branchName: String? = null,
     val updatedAt: String? = null,
@@ -42,6 +44,7 @@ data class R2StoreIndexEntryDto(
 
 @JsonClass(generateAdapter = true)
 data class R2StoreSnapshotDto(
+    val chain: String? = null,
     val storeSlug: String? = null,
     val updatedAt: String? = null,
     val itemCount: Int? = null,
@@ -79,7 +82,7 @@ data class R2StoreSnapshot(
     val items: List<R2CatalogItemDto>
 )
 
-data class FreshChoiceR2SearchResult(
+data class R2SearchResult(
     val products: List<StoreProduct>,
     val resolvedBranchName: String? = null,
     val resolvedStoreSlug: String? = null,
@@ -89,10 +92,11 @@ data class FreshChoiceR2SearchResult(
 )
 
 /**
- * Fetches, caches (memory + optional disk), searches, and maps FreshChoice store snapshots
- * served from Cloudflare R2 (`stores/index.json` + `stores/{storeSlug}.json.gz`).
+ * Fetches, caches (memory + optional disk), searches, and maps supermarket store snapshots
+ * served from Cloudflare R2 (`stores/{chain}/index.json` + `stores/{chain}/{storeSlug}.json.gz`).
  */
-class FreshChoiceR2DataSource(
+class StoreCatalogR2DataSource(
+    val chain: StoreChain,
     private val client: OkHttpClient,
     baseUrl: String = BuildConfig.FRESHCHOICE_R2_BASE_URL,
     private val cacheDir: File? = null,
@@ -101,6 +105,7 @@ class FreshChoiceR2DataSource(
     private val logWarn: (String) -> Unit = { msg -> runCatching { Log.w(TAG, msg) } }
 ) {
     private val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+    private val chainPrefixPath = "stores/${chain.r2ChainSlug}"
     private val moshi = Moshi.Builder().build()
     private val indexAdapter = moshi.adapter(R2StoreIndexDto::class.java)
     private val snapshotAdapter = moshi.adapter(R2StoreSnapshotDto::class.java)
@@ -133,12 +138,13 @@ class FreshChoiceR2DataSource(
         if (normalizedBaseUrl.isBlank()) return emptyList()
         val indexResult = getIndex()
         val index = indexResult.index ?: return emptyList()
+        val idPrefix = chain.shortCode.lowercase(Locale.ROOT)
         return index.stores.values
             .sortedBy { it.branchName.lowercase(Locale.ROOT) }
             .map { entry ->
                 StoreLocation(
-                    id = "fc_r2_${entry.storeSlug}",
-                    chain = StoreChain.FRESH_CHOICE,
+                    id = "${idPrefix}_r2_${entry.storeSlug}",
+                    chain = chain,
                     name = entry.branchName,
                     region = "R2 Live · ${formatItemCount(entry.itemCount)} items"
                 )
@@ -148,31 +154,31 @@ class FreshChoiceR2DataSource(
     suspend fun searchProducts(
         query: String,
         preferredBranch: String?
-    ): FreshChoiceR2SearchResult {
+    ): R2SearchResult {
         val trimmedQuery = query.trim()
         if (trimmedQuery.isBlank()) {
-            return FreshChoiceR2SearchResult(emptyList())
+            return R2SearchResult(emptyList())
         }
         if (normalizedBaseUrl.isBlank()) {
-            return FreshChoiceR2SearchResult(emptyList(), error = "R2 base URL not configured")
+            return R2SearchResult(emptyList(), error = "R2 base URL not configured")
         }
 
         val indexResult = getIndex()
         val index = indexResult.index
-            ?: return FreshChoiceR2SearchResult(
+            ?: return R2SearchResult(
                 emptyList(),
                 error = indexResult.error ?: "R2 store index unavailable"
             )
 
-        val (entry, exactMatched) = resolveStoreEntry(index, preferredBranch)
-            ?: return FreshChoiceR2SearchResult(
+        val (entry, exactMatched) = resolveStoreEntry(index, preferredBranch, chain)
+            ?: return R2SearchResult(
                 emptyList(),
-                error = "No FreshChoice stores in R2 index"
+                error = "No ${chain.displayName} stores in R2 index"
             )
 
         val snapshotResult = getSnapshot(entry)
         val snapshot = snapshotResult.snapshot
-            ?: return FreshChoiceR2SearchResult(
+            ?: return R2SearchResult(
                 products = emptyList(),
                 resolvedBranchName = entry.branchName,
                 resolvedStoreSlug = entry.storeSlug,
@@ -186,7 +192,7 @@ class FreshChoiceR2DataSource(
             query = trimmedQuery
         )
 
-        return FreshChoiceR2SearchResult(
+        return R2SearchResult(
             products = matchedProducts,
             resolvedBranchName = entry.branchName,
             resolvedStoreSlug = entry.storeSlug,
@@ -203,7 +209,7 @@ class FreshChoiceR2DataSource(
             return@withLock IndexFetchResult(current)
         }
 
-        val url = "$normalizedBaseUrl/stores/index.json"
+        val url = "$normalizedBaseUrl/$chainPrefixPath/index.json"
         val networkOutcome = executeGetBytes(url)
         if (networkOutcome.bytes != null) {
             val parsed = runCatching { parseIndexBytes(networkOutcome.bytes) }.getOrNull()
@@ -218,13 +224,13 @@ class FreshChoiceR2DataSource(
 
         val errorMsg = networkOutcome.error ?: "Invalid R2 index payload"
         if (current != null) {
-            logWarn("Using stale in-memory R2 index after fetch failure ($errorMsg)")
+            logWarn("Using stale in-memory R2 index for ${chain.r2ChainSlug} after fetch failure ($errorMsg)")
             return@withLock IndexFetchResult(current)
         }
 
         val diskIndex = loadIndexFromDisk()
         if (diskIndex != null) {
-            logWarn("Using disk-cached R2 index after fetch failure ($errorMsg)")
+            logWarn("Using disk-cached R2 index for ${chain.r2ChainSlug} after fetch failure ($errorMsg)")
             cachedIndex = diskIndex
             // Keep cachedIndexFetchedAtMs unchanged so next search retries the network
             return@withLock IndexFetchResult(diskIndex)
@@ -250,7 +256,7 @@ class FreshChoiceR2DataSource(
             }
         }
 
-        val url = "$normalizedBaseUrl/stores/$slug.json.gz"
+        val url = "$normalizedBaseUrl/$chainPrefixPath/$slug.json.gz"
         val networkOutcome = executeGetBytes(url)
         if (networkOutcome.bytes != null) {
             val parsed = runCatching {
@@ -274,13 +280,13 @@ class FreshChoiceR2DataSource(
 
         val errorMsg = networkOutcome.error ?: "Invalid R2 snapshot payload for $slug"
         if (inMemory != null) {
-            logWarn("Using stale in-memory snapshot for $slug after fetch failure ($errorMsg)")
+            logWarn("Using stale in-memory snapshot for ${chain.r2ChainSlug}/$slug after fetch failure ($errorMsg)")
             return@withLock SnapshotFetchResult(inMemory)
         }
 
         val diskStale = loadSnapshotFromDisk(slug, expectedStamp = null, fallbackBranch = entry.branchName)
         if (diskStale != null) {
-            logWarn("Using stale disk snapshot for $slug after fetch failure ($errorMsg)")
+            logWarn("Using stale disk snapshot for ${chain.r2ChainSlug}/$slug after fetch failure ($errorMsg)")
             cachedSnapshots[slug] = diskStale
             return@withLock SnapshotFetchResult(diskStale)
         }
@@ -326,7 +332,7 @@ class FreshChoiceR2DataSource(
             val slug = entryDto.storeSlug?.trim()?.takeIf { it.isNotBlank() } ?: key.trim()
             if (slug.isBlank()) return@forEach
             val branchName = entryDto.branchName?.trim()?.takeIf { it.isNotBlank() }
-                ?: formatFallbackBranchName(slug)
+                ?: formatFallbackBranchName(slug, chain)
             val entryUpdatedAt = entryDto.updatedAt?.trim().orEmpty().ifBlank { indexUpdatedAt }
             val count = (entryDto.itemCount ?: 0).coerceAtLeast(0)
             entries[slug] = R2StoreIndexEntry(
@@ -565,21 +571,22 @@ class FreshChoiceR2DataSource(
         val unitText = item.unitText?.trim().orEmpty()
         val unitType = inferUnitType(unitText, cleanTitle)
         // Keep rawSizeLabel strictly as unitText (never unitPriceText) so WeightNormalizationEngine
-        // does not parse "$X per 100g" as package weight and AI cache keys stay price-independent.
+        // does not parse "$X per 100g" as package weight and cache keys stay price-independent.
         val rawSizeLabel = unitText.ifBlank { "ea" }
         val sku = item.id?.trim()?.takeIf { it.isNotBlank() }
             ?: "${entry.storeSlug}_${cleanTitle.hashCode()}"
-        val productId = if (sku.startsWith("fc_")) sku else "fc_$sku"
+        val idPrefix = chain.shortCode.lowercase(Locale.ROOT)
+        val productId = if (sku.startsWith("${idPrefix}_")) sku else "${idPrefix}_$sku"
 
         val datePart = snapshotUpdatedAt
             .trim()
             .takeIf { it.length >= 10 && it[4] == '-' && it[7] == '-' }
             ?.substring(0, 10)
-        val observedText = datePart?.let { "FreshChoice R2 ($it)" } ?: "FreshChoice R2"
+        val observedText = datePart?.let { "${chain.displayName} R2 ($it)" } ?: "${chain.displayName} R2"
 
         val baseProduct = StoreProduct(
             id = productId,
-            chain = StoreChain.FRESH_CHOICE,
+            chain = chain,
             branchName = entry.branchName,
             sku = sku,
             title = cleanTitle,
@@ -605,7 +612,7 @@ class FreshChoiceR2DataSource(
     }
 
     internal companion object {
-        const val TAG = "FreshChoiceR2"
+        const val TAG = "StoreCatalogR2"
         const val DEFAULT_INDEX_TTL_MS = 15L * 60L * 1000L
         const val MAX_SEARCH_RESULTS = 25
         private const val INDEX_CACHE_FILE = "index.json"
@@ -617,9 +624,16 @@ class FreshChoiceR2DataSource(
             RegexOption.IGNORE_CASE
         )
 
+        private val FRESH_CHOICE_PREFIXES = listOf("freshchoice", "fresh choice")
+        private val PAKN_SAVE_PREFIXES = listOf("pak'nsave", "pak'n save", "pak n save", "pak nsave", "paknsave")
+        private val NEW_WORLD_PREFIXES = listOf("new world", "newworld")
+        private val WOOLWORTHS_PREFIXES = listOf("woolworths nz", "woolworths", "countdown")
+        private val ALL_CHAIN_PREFIXES = FRESH_CHOICE_PREFIXES + PAKN_SAVE_PREFIXES + NEW_WORLD_PREFIXES + WOOLWORTHS_PREFIXES
+
         internal fun resolveStoreEntry(
             index: R2StoreIndex,
-            preferredBranch: String?
+            preferredBranch: String?,
+            chain: StoreChain = StoreChain.FRESH_CHOICE
         ): Pair<R2StoreIndexEntry, Boolean>? {
             if (index.stores.isEmpty()) return null
 
@@ -634,30 +648,44 @@ class FreshChoiceR2DataSource(
                     .firstOrNull { it.branchName.trim().lowercase(Locale.ROOT) == lower }
                     ?.let { return Pair(it, true) }
 
-                val targetKey = normalizeStoreKey(preferred)
+                val targetKey = normalizeStoreKey(preferred, chain)
                 if (targetKey.isNotEmpty()) {
                     index.stores.values
                         .firstOrNull {
-                            normalizeStoreKey(it.branchName) == targetKey ||
-                                normalizeStoreKey(it.storeSlug) == targetKey
+                            normalizeStoreKey(it.branchName, chain) == targetKey ||
+                                normalizeStoreKey(it.storeSlug, chain) == targetKey
                         }
                         ?.let { return Pair(it, true) }
                 }
             }
 
-            val fallback = index.stores["nelsoncity"]
-                ?: index.stores.values.firstOrNull { it.storeSlug.equals("nelsoncity", ignoreCase = true) }
+            val defaultKey = normalizeStoreKey(chain.defaultBranch, chain)
+            val fallback = (if (defaultKey.isNotEmpty()) {
+                index.stores[defaultKey]
+                    ?: index.stores.values.firstOrNull {
+                        normalizeStoreKey(it.storeSlug, chain) == defaultKey ||
+                            normalizeStoreKey(it.branchName, chain) == defaultKey
+                    }
+            } else null)
                 ?: index.stores.values.minByOrNull { it.storeSlug.lowercase(Locale.ROOT) }
                 ?: return null
             return Pair(fallback, false)
         }
 
-        internal fun normalizeStoreKey(raw: String): String {
+        internal fun normalizeStoreKey(raw: String, chain: StoreChain? = null): String {
             val lower = raw.trim().lowercase(Locale.ROOT)
-            val withoutPrefix = when {
-                lower.startsWith("freshchoice") -> lower.removePrefix("freshchoice")
-                lower.startsWith("fresh choice") -> lower.removePrefix("fresh choice")
-                else -> lower
+            val prefixes = when (chain) {
+                StoreChain.FRESH_CHOICE -> FRESH_CHOICE_PREFIXES
+                StoreChain.PAKN_SAVE -> PAKN_SAVE_PREFIXES
+                StoreChain.NEW_WORLD -> NEW_WORLD_PREFIXES
+                StoreChain.WOOLWORTHS -> WOOLWORTHS_PREFIXES
+                null -> ALL_CHAIN_PREFIXES
+            }
+            val matchedPrefix = prefixes.firstOrNull { lower.startsWith(it) }
+            val withoutPrefix = if (matchedPrefix != null) {
+                lower.removePrefix(matchedPrefix)
+            } else {
+                lower
             }
             return withoutPrefix.replace(Regex("[^a-z0-9]"), "")
         }
@@ -721,7 +749,7 @@ class FreshChoiceR2DataSource(
             return slug.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]"), "_")
         }
 
-        private fun formatFallbackBranchName(slug: String): String {
+        private fun formatFallbackBranchName(slug: String, chain: StoreChain): String {
             val words = slug.trim().replace('-', ' ').split(Regex("\\s+"))
                 .filter { it.isNotBlank() }
                 .joinToString(" ") { word ->
@@ -729,7 +757,7 @@ class FreshChoiceR2DataSource(
                         if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
                     }
                 }
-            return if (words.isBlank()) "FreshChoice" else "FreshChoice $words"
+            return if (words.isBlank()) chain.displayName else "${chain.displayName} $words"
         }
 
         private fun formatItemCount(count: Int): String {

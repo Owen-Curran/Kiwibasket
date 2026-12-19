@@ -16,9 +16,9 @@ KiwiBasket launches directly into the comparison screen with no sign-in required
 - **On-device Room database (`kiwibasket_local.db`):** Stores your shopping baskets, preferred NZ store branches, default display unit (`$/kg` or `$/100g`), manual shelf price logs, and saved piece-weight estimates/overrides locally.
 - **Built-in NZ weight estimation (`LocalWeightEstimator`):** When a piece-priced or pack-priced product does not print a weight on the label, KiwiBasket estimates a typical NZ supermarket gram range locally (covering produce, bakery items, eggs, and pack sizes) and caches the result in Room so any custom gram adjustments you save are reused automatically.
 
-## FreshChoice Cloudflare R2 Integration
+## Multi-Chain Cloudflare R2 Integration
 
-KiwiBasket fetches FreshChoice store catalogs directly from Cloudflare R2 (`FRESHCHOICE_R2_BASE_URL` configured in [`.env.example`](.env.example)), reading `stores/index.json` and gzipped per-store snapshots (`stores/{storeSlug}.json.gz`) produced by the FreshChoice scraper, with in-memory + disk caching and automatic Baskt fallback for stores not yet indexed in R2.
+KiwiBasket fetches store catalogs directly from Cloudflare R2 (`FRESHCHOICE_R2_BASE_URL` configured in [`.env.example`](.env.example)), reading per-chain indexes (`stores/{chain}/index.json`) and gzipped per-store snapshots (`stores/{chain}/{storeSlug}.json.gz`) for FreshChoice (`freshchoice`), PAK'nSAVE (`paknsave`), New World (`newworld`), and Woolworths NZ (`woolworths`), with in-memory + per-chain disk caching and automatic Baskt / direct fallback for chains or branches not yet indexed in R2.
 
 To override the R2 bucket URL in local builds, create a gitignored `.env` file with:
 
