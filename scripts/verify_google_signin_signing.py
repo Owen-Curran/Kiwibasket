@@ -22,8 +22,10 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SHA1_PATTERN = re.compile(
-    r"Signer #\d+ certificate SHA-1 digest:\s*([0-9a-fA-F:]+)"
+    r"Signer\s*#\s*\d+\s+certificate\s+SHA-?1\s+digest\s*:\s*([0-9a-fA-F:]+)",
+    re.IGNORECASE,
 )
 
 
@@ -78,14 +80,24 @@ def read_signer_sha1(apk: Path, apksigner: Path) -> str:
     if os.name == "nt" and apksigner.suffix.lower() in {".bat", ".cmd"}:
         command = ["cmd", "/c", *command]
     result = subprocess.run(command, capture_output=True, text=True)
+    combined_output = ANSI_ESCAPE_PATTERN.sub(
+        "", result.stdout + "\n" + result.stderr
+    )
     if result.returncode != 0:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
+        sys.stderr.write(combined_output)
         raise SystemExit(f"apksigner could not verify {apk}")
 
-    matches = SHA1_PATTERN.findall(result.stdout)
+    matches = SHA1_PATTERN.findall(combined_output)
     if not matches:
-        raise SystemExit(f"Could not read a signer SHA-1 from apksigner output for {apk}")
+        sys.stderr.write(
+            f"apksigner path: {apksigner}\n"
+            f"apksigner exit code: {result.returncode}\n"
+            "apksigner output:\n"
+            f"{combined_output[:4000]}\n"
+        )
+        raise SystemExit(
+            f"Could not read a signer SHA-1 from apksigner output for {apk}"
+        )
     # Release builds have exactly one signer; checking the first is sufficient.
     return normalise_sha1(matches[0])
 
