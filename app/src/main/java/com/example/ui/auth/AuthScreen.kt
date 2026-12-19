@@ -384,8 +384,22 @@ fun onGoogleSignInClicked(
             onAuthCancelled()
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            onAuthError(googleSignInFailureMessage(e))
         }
+    }
+}
+
+internal fun googleSignInFailureMessage(error: Exception): String {
+    val detail = error.localizedMessage?.trim().orEmpty()
+    val signingConfigurationRejected =
+        detail.contains("Developer console is not set up correctly", ignoreCase = true) ||
+            detail.contains("not registered to use OAuth2.0", ignoreCase = true)
+    return if (signingConfigurationRejected) {
+        "Google Sign-In is not configured for this app build. Install the latest signed " +
+            "release APK; if this is a development build, register its signing certificate " +
+            "SHA-1 in Firebase and download the updated google-services.json."
+    } else {
+        detail.ifBlank { "Sign in failed" }
     }
 }
 

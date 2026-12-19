@@ -46,32 +46,40 @@ jobs:
           ./gradlew :app:testDebugUnitTest \
             --tests "com.example.data.remote.*" \
             --tests "com.example.domain.normalization.*" \
+            --tests "com.example.ui.auth.*" \
             --tests "com.example.ExampleUnitTest" \
             --tests "com.example.ExampleRobolectricTest"
 
-      - name: Build KiwiBasket APK
+      - name: Build signed release APK
         id: build_apk
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        shell: bash
         run: |
-          mkdir -p dist
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Building signed release APK..."
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${RUNNER_TEMP}/my-upload-key.jks"
-            export KEYSTORE_PATH="${RUNNER_TEMP}/my-upload-key.jks"
-            export KEY_ALIAS="${KEY_ALIAS:-upload}"
-            ./gradlew :app:assembleRelease
-            cp app/build/outputs/apk/release/app-release.apk dist/KiwiBasket.apk
-            echo "variant=release" >> "$GITHUB_OUTPUT"
-          else
-            echo "Signing secrets not configured; building debug APK fallback..."
-            ./gradlew :app:assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk dist/KiwiBasket.apk
-            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+
+          missing=()
+          [[ -n "${KEYSTORE_BASE64:-}" ]] || missing+=("KEYSTORE_BASE64")
+          [[ -n "${STORE_PASSWORD:-}" ]] || missing+=("STORE_PASSWORD")
+          [[ -n "${KEY_PASSWORD:-}" ]] || missing+=("KEY_PASSWORD")
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing release signing secrets: ${missing[*]}. Refusing to publish a debug-signed APK because Google Sign-In requires a stable signing certificate registered with Firebase. Configure the repository secrets described in README.md and re-run."
+            exit 1
           fi
+
+          mkdir -p dist
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "${RUNNER_TEMP}/my-upload-key.jks"
+          export KEYSTORE_PATH="${RUNNER_TEMP}/my-upload-key.jks"
+          export KEY_ALIAS="${KEY_ALIAS:-upload}"
+          ./gradlew :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk dist/KiwiBasket.apk
+
+          # A release signed with a certificate missing from google-services.json
+          # installs fine but fails Google Sign-In at runtime.
+          python3 scripts/verify_google_signin_signing.py dist/KiwiBasket.apk app/google-services.json
 
       - name: Clean up temporary keystore
         if: always()
@@ -86,28 +94,19 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          APK_VARIANT: ${{ steps.build_apk.outputs.variant }}
         run: |
           APK_SHA256=$(sha256sum dist/KiwiBasket.apk | awk '{print $1}')
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/latest/download/KiwiBasket.apk"
-
-          if [ "$APK_VARIANT" = "release" ]; then
-            VARIANT_LABEL="Signed Release APK"
-            VARIANT_NOTE="Signed with the configured release upload keystore."
-          else
-            VARIANT_LABEL="Debug APK"
-            VARIANT_NOTE="Built with debug signing because KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD repository secrets are not all set yet."
-          fi
 
           printf '%s\n' \
             "## KiwiBasket Android APK" \
             "" \
             "- **Direct download (Chrome / Android):** [$DOWNLOAD_URL]($DOWNLOAD_URL)" \
-            "- **Build variant:** $VARIANT_LABEL" \
+            "- **Build variant:** Signed Release APK" \
             "- **Commit:** \`${{ github.sha }}\`" \
             "- **SHA-256:** \`$APK_SHA256\`" \
             "" \
-            "$VARIANT_NOTE" > dist/release-notes.md
+            "Signed with the configured release upload keystore. Its SHA-1 certificate fingerprint is registered for Google Sign-In in the app's google-services.json." > dist/release-notes.md
 
           if [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
