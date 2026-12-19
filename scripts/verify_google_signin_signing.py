@@ -24,7 +24,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SHA1_PATTERN = re.compile(
-    r"Signer\s*#\s*\d+\s+certificate\s+SHA-?1\s+digest\s*:\s*([0-9a-fA-F:]+)",
+    # Build-tools 37 prefixes these lines with "V2 Signer:" instead of the
+    # older "Signer #1" label, so match the stable certificate suffix.
+    r"certificate\s+SHA-?1\s+digest\s*:\s*([0-9a-fA-F:]+)",
     re.IGNORECASE,
 )
 
